@@ -31,4 +31,9 @@ jobs:
         run: uv run pytest tests/unit/ -v --tb=short
 
       - name: Run integration tests
-        run: uv run pytest tests/integration/ -v --tb=short -m "not slow"
+        run: |
+          if [ -d "tests/integration" ] && [ "$(find tests/integration -name 'test_*.py' | head -1)" ]; then
+            uv run pytest tests/integration/ -v --tb=short -m "not slow"
+          else
+            echo "No integration tests found, skipping."
+          fi

@@ -381,11 +381,11 @@ class HypothesisDiscoveryEngine:
                     score += 20.0
 
         # Novelty bonus
-        novelty = manifest.get("novelty_score", 0.5)
+        novelty = float(manifest.get("novelty_score", 0.5))
         score += novelty * 15.0
 
         # Simplicity bonus
-        n_params = manifest.get("n_parameters", 5)
+        n_params = float(manifest.get("n_parameters", 5))
         score += max(0.0, 10.0 - n_params)
 
         # Cost feasibility

@@ -465,17 +465,21 @@ class StrategyCemetery:
             threshold = entry["death_reason"].get("cost_breakeven_reduction_pct")
             if threshold is None:
                 return False
-            return current.get("cost_reduction_pct", 0) >= threshold
+            return bool(current.get("cost_reduction_pct", 0) >= threshold)
         if cond_type == "REGIME_RETURN":
-            return current.get("current_regime") == entry["death_reason"].get(
-                "profitable_regime"
+            return bool(
+                current.get("current_regime") == entry["death_reason"].get(
+                    "profitable_regime"
+                )
             )
         if cond_type == "LIQUIDITY_IMPROVEMENT":
-            return current.get("instrument_adv", 0) > (
-                entry["death_reason"].get("min_adv_required", float("inf"))
+            return bool(
+                current.get("instrument_adv", 0) > (
+                    entry["death_reason"].get("min_adv_required", float("inf"))
+                )
             )
         if cond_type == "DATA_FIX":
-            return current.get("data_quality_score", 0) > 0.95
+            return bool(current.get("data_quality_score", 0) > 0.95)
         if cond_type == "SIMPLIFICATION":
             return bool(current.get("simplified_variant_available", False))
         if cond_type == "INFRA_FIX":
@@ -505,7 +509,7 @@ class StrategyCemetery:
         elif gross_sharpe > 0.5:
             confidence += 0.05
 
-        return max(0.0, min(1.0, confidence))
+        return float(max(0.0, min(1.0, confidence)))
 
     def _generate_recommendations(
         self,

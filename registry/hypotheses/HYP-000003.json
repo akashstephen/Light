@@ -1,0 +1,23 @@
+{
+  "hypothesis_id": "HYP-000003",
+  "status": "draft",
+  "hypothesis_statement": "Nifty futures basis (futures price - spot) mean-reverts within expiry, offering positive carry after transaction costs",
+  "mechanism": "Institutional basis trading, F&O rollover dynamics at NSE, retail mispricing near expiry",
+  "null_hypothesis": "Basis trading returns net of STT (0.0125%) and brokerage are not statistically different from zero",
+  "signal_definition": {
+    "type": "basis_mean_reversion",
+    "lookback_days": 20,
+    "formula": "(futures_close - spot_close) / spot_close - rolling_mean_basis",
+    "entry_threshold_zscore": 2.0
+  },
+  "instrument_universe": "nifty_futures",
+  "entry_rule": "Enter when basis z-score > 2.0 (short futures, long spot) or < -2.0 (long futures, short spot)",
+  "exit_rule": "Exit when basis z-score returns to 0, or 3 days before expiry",
+  "holding_period": "5-25 days",
+  "test_plan": "Walk-forward: 5yr train, 1yr test, 3mo step; monthly expiry cycles",
+  "kill_criteria": "OOS Sharpe 95% CI lower bound < 0.4; max drawdown > 15%; less than 10 trades per year",
+  "created_at": "2026-03-29T08:00:00Z",
+  "updated_at": "2026-03-29T08:00:00Z",
+  "author": "akash",
+  "tags": ["basis-trading", "futures", "mean-reversion", "derivatives"]
+}

@@ -82,4 +82,5 @@ markers = [
 [dependency-groups]
 dev = [
     "pandas-stubs>=3.0.0.260204",
+    "pyarrow-stubs>=20.0.0.20251215",
 ]

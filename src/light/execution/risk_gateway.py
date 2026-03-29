@@ -1,0 +1,183 @@
+"""Risk Gateway — pre-trade risk checks before order submission (M-13)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from light.core.types import Order, PortfolioState
+
+
+@dataclass(frozen=True)
+class RiskLimits:
+    """Configurable risk limits for the gateway."""
+
+    max_order_value: float = 500_000.0
+    max_position_pct: float = 0.10
+    max_daily_orders: int = 50
+    max_daily_turnover: float = 5_000_000.0
+    max_open_positions: int = 20
+
+
+@dataclass(frozen=True)
+class RiskCheckResult:
+    """Outcome of running all pre-trade risk checks on an order."""
+
+    passed: bool
+    reasons: tuple[str, ...]
+    order: Order
+
+
+class RiskGateway:
+    """Pre-trade risk gatekeeper between strategy signals and order submission."""
+
+    def __init__(self, limits: RiskLimits | None = None) -> None:
+        self._limits = limits or RiskLimits()
+        self._daily_order_count: int = 0
+        self._daily_turnover: float = 0.0
+        self._blocked_symbols: set[str] = set()
+
+    @property
+    def limits(self) -> RiskLimits:
+        return self._limits
+
+    # ── Public API ───────────────────────────────────────────────────────
+
+    def check_order(self, order: Order, portfolio: PortfolioState) -> RiskCheckResult:
+        """Run all risk checks and return a pass/fail result with reasons."""
+        reasons: list[str] = []
+
+        self._check_blocked_symbol(order, reasons)
+        self._check_order_value(order, portfolio, reasons)
+        self._check_position_concentration(order, portfolio, reasons)
+        self._check_daily_order_count(reasons)
+        self._check_daily_turnover(order, portfolio, reasons)
+        self._check_open_positions(order, portfolio, reasons)
+
+        passed = len(reasons) == 0
+        if passed:
+            self._daily_order_count += 1
+            self._daily_turnover += _estimate_order_value(order, portfolio)
+
+        return RiskCheckResult(
+            passed=passed,
+            reasons=tuple(reasons),
+            order=order,
+        )
+
+    def add_blocked_symbol(self, symbol: str) -> None:
+        """Add a symbol to the block list."""
+        self._blocked_symbols.add(symbol)
+
+    def remove_blocked_symbol(self, symbol: str) -> None:
+        """Remove a symbol from the block list."""
+        self._blocked_symbols.discard(symbol)
+
+    def reset_daily_counters(self) -> None:
+        """Reset counters at the start of each trading day."""
+        self._daily_order_count = 0
+        self._daily_turnover = 0.0
+
+    def get_risk_report(self) -> dict[str, Any]:
+        """Return a summary of the current risk state."""
+        return {
+            "daily_order_count": self._daily_order_count,
+            "daily_turnover": self._daily_turnover,
+            "max_daily_orders": self._limits.max_daily_orders,
+            "max_daily_turnover": self._limits.max_daily_turnover,
+            "max_order_value": self._limits.max_order_value,
+            "max_position_pct": self._limits.max_position_pct,
+            "max_open_positions": self._limits.max_open_positions,
+            "blocked_symbols": sorted(self._blocked_symbols),
+        }
+
+    # ── Individual checks ────────────────────────────────────────────────
+
+    def _check_blocked_symbol(self, order: Order, reasons: list[str]) -> None:
+        if order.symbol in self._blocked_symbols:
+            reasons.append(f"Symbol {order.symbol} is on the block list")
+
+    def _check_order_value(
+        self, order: Order, portfolio: PortfolioState, reasons: list[str]
+    ) -> None:
+        value = _estimate_order_value(order, portfolio)
+        if value > self._limits.max_order_value:
+            reasons.append(
+                f"Order value {value:.2f} exceeds max {self._limits.max_order_value:.2f}"
+            )
+
+    def _check_position_concentration(
+        self, order: Order, portfolio: PortfolioState, reasons: list[str]
+    ) -> None:
+        equity = portfolio.total_equity
+        if equity <= 0:
+            return
+
+        existing_value = 0.0
+        for pos in portfolio.positions:
+            if pos.symbol == order.symbol:
+                existing_value = pos.market_value
+                break
+
+        order_value = _estimate_order_value(order, portfolio)
+
+        if order.side.value == "BUY":
+            projected = existing_value + order_value
+        else:
+            projected = max(existing_value - order_value, 0.0)
+
+        pct = projected / equity
+        if pct > self._limits.max_position_pct:
+            reasons.append(
+                f"Position concentration {pct:.2%} exceeds max {self._limits.max_position_pct:.2%}"
+            )
+
+    def _check_daily_order_count(self, reasons: list[str]) -> None:
+        if self._daily_order_count >= self._limits.max_daily_orders:
+            reasons.append(
+                f"Daily order count {self._daily_order_count} "
+                f"would exceed max {self._limits.max_daily_orders}"
+            )
+
+    def _check_daily_turnover(
+        self, order: Order, portfolio: PortfolioState, reasons: list[str]
+    ) -> None:
+        value = _estimate_order_value(order, portfolio)
+        projected = self._daily_turnover + value
+        if projected > self._limits.max_daily_turnover:
+            reasons.append(
+                f"Daily turnover {projected:.2f} would exceed max "
+                f"{self._limits.max_daily_turnover:.2f}"
+            )
+
+    def _check_open_positions(
+        self, order: Order, portfolio: PortfolioState, reasons: list[str]
+    ) -> None:
+        if order.side.value != "BUY":
+            return
+
+        existing_symbols = {p.symbol for p in portfolio.positions if p.quantity > 0}
+        if order.symbol in existing_symbols:
+            return
+
+        if len(existing_symbols) >= self._limits.max_open_positions:
+            reasons.append(
+                f"Open positions {len(existing_symbols)} "
+                f"would exceed max {self._limits.max_open_positions}"
+            )
+
+
+# ── Helpers ──────────────────────────────────────────────────────────────────
+
+
+def _estimate_order_value(order: Order, portfolio: PortfolioState) -> float:
+    """Estimate the monetary value of an order."""
+    if order.limit_price is not None:
+        return order.quantity * order.limit_price
+
+    for pos in portfolio.positions:
+        if pos.symbol == order.symbol:
+            return order.quantity * pos.current_price
+
+    return 0.0

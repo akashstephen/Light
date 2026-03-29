@@ -93,6 +93,6 @@ class ResearchDashboard:
             mean = sum(chunk) / window
             var = sum((r - mean) ** 2 for r in chunk) / window
             std = math.sqrt(var)
-            sharpe = (mean / std * annualisation) if std != 0.0 else 0.0
+            sharpe = (mean / std * annualisation) if std > 1e-12 else 0.0
             rows.append({"date": daily_returns[i - 1][0], "sharpe": sharpe})
         return rows

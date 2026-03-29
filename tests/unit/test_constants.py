@@ -1,0 +1,47 @@
+"""Tests for light.core.constants — market constants."""
+
+from __future__ import annotations
+
+import datetime
+
+from light.core.constants import (
+    IST,
+    MARKET_CLOSE,
+    MARKET_OPEN,
+    NSE_HOLIDAYS,
+    is_trading_day,
+)
+
+
+class TestMarketHours:
+    def test_market_open_is_915(self) -> None:
+        assert MARKET_OPEN.hour == 9
+        assert MARKET_OPEN.minute == 15
+
+    def test_market_close_is_1530(self) -> None:
+        assert MARKET_CLOSE.hour == 15
+        assert MARKET_CLOSE.minute == 30
+
+    def test_timezone_is_ist(self) -> None:
+        assert str(IST) == "Asia/Kolkata"
+
+
+class TestTradingDay:
+    def test_weekday_non_holiday_is_trading_day(self) -> None:
+        # 2026-01-05 is a Monday, not a holiday
+        assert is_trading_day(datetime.date(2026, 1, 5))
+
+    def test_saturday_is_not_trading_day(self) -> None:
+        assert not is_trading_day(datetime.date(2026, 1, 3))
+
+    def test_sunday_is_not_trading_day(self) -> None:
+        assert not is_trading_day(datetime.date(2026, 1, 4))
+
+    def test_republic_day_is_not_trading_day(self) -> None:
+        assert not is_trading_day(datetime.date(2026, 1, 26))
+
+    def test_independence_day_is_not_trading_day(self) -> None:
+        assert not is_trading_day(datetime.date(2026, 8, 15))
+
+    def test_holidays_set_is_not_empty(self) -> None:
+        assert len(NSE_HOLIDAYS) >= 10

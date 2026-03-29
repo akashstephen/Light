@@ -1,0 +1,13 @@
+# Test configuration — overrides for fast, offline testing
+
+[platform]
+mode = "backtest"
+log_level = "DEBUG"
+
+[data]
+path = "tests/fixtures/data"
+database_path = ":memory:"
+
+[backtest]
+initial_capital = 1000000
+default_slippage_bps = 0

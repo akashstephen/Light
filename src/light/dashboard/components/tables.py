@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from dash import dash_table  # type: ignore[import-untyped]
+from dash import dash_table  # type: ignore[import-untyped,import-not-found]
 
 from light.dashboard.components.theme import COLORS
 

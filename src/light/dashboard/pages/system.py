@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-import dash  # type: ignore[import-untyped]
-import dash_bootstrap_components as dbc  # type: ignore[import-untyped]
-import numpy as np  # type: ignore[import-untyped]
-from dash import dash_table, dcc, html  # type: ignore[import-untyped]
+import dash  # type: ignore[import-untyped,import-not-found]
+import dash_bootstrap_components as dbc  # type: ignore[import-untyped,import-not-found]
+import numpy as np  # type: ignore[import-untyped,import-not-found]
+from dash import dash_table, dcc, html  # type: ignore[import-untyped,import-not-found]
 
 from light.dashboard.components.cards import kpi_card, section_header, status_badge
 from light.dashboard.components.charts import health_gauge, latency_histogram

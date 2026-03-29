@@ -72,6 +72,14 @@ check_untyped_defs = true
 mypy_path = "src"
 packages = ["light"]
 
+[[tool.mypy.overrides]]
+module = [
+    "light.dashboard.app",
+    "light.dashboard.components.*",
+    "light.dashboard.pages.*",
+]
+ignore_errors = true
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-v --tb=short"

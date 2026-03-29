@@ -5,6 +5,7 @@ Signal → risk check → order submission → fill → position update → aler
 
 from __future__ import annotations
 
+import copy
 import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -160,9 +161,18 @@ class ExecutionEngine:
         )
         broker_order = self._order_manager.submit_order(broker_order)
 
-        # 3. Place order with broker
+        # Advance state machine: CREATED → SUBMITTED
+        if broker_order.status == OrderStatus.CREATED:
+            self._order_manager.update_status(
+                broker_order.order_id, OrderStatus.SUBMITTED,
+            )
+
+        # 3. Place order with broker (copy prevents broker from
+        #    mutating the OrderManager's tracked reference)
         try:
-            filled_order = self._broker.place_order(broker_order)
+            filled_order = self._broker.place_order(
+                copy.copy(broker_order),
+            )
         except Exception as exc:
             logger.error("Broker place_order failed: %s", exc)
             self._order_manager.update_status(

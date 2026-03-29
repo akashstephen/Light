@@ -1,0 +1,82 @@
+# Light Platform — Default Configuration
+# See architecture.md Section 20 for full reference.
+
+[platform]
+mode = "backtest"          # "backtest" | "paper" | "live"
+timezone = "Asia/Kolkata"
+log_level = "INFO"
+
+[data]
+path = "data"
+database_path = "data/light.duckdb"
+
+[backtest]
+initial_capital = 5000000  # ₹50L
+frequency = "daily"
+fill_model = "next_bar_open"
+slippage_model = "fixed_bps"
+default_slippage_bps = 5
+
+# ── Cost rates ───────────────────────────────────────────────────────────────
+# Source: ICICI Direct rate card + SEBI/NSE fee schedules
+# All values are percentages of trade value unless noted
+
+[costs.equity_delivery]
+brokerage_pct = 0.03
+stt_buy_pct = 0.1           # STT on buy side (delivery)
+stt_sell_pct = 0.1           # STT on sell side (delivery)
+exchange_txn_pct = 0.00345   # NSE: 0.00297% CM + misc
+gst_pct = 18.0               # GST on (brokerage + exchange fees)
+stamp_duty_buy_pct = 0.015   # Stamp duty on buy side
+sebi_fee_pct = 0.0001
+
+[costs.equity_intraday]
+brokerage_pct = 0.03
+stt_buy_pct = 0.0
+stt_sell_pct = 0.025         # STT only on sell side (intraday)
+exchange_txn_pct = 0.00345
+gst_pct = 18.0
+stamp_duty_buy_pct = 0.003
+sebi_fee_pct = 0.0001
+
+[costs.futures]
+brokerage_pct = 0.03
+stt_buy_pct = 0.0
+stt_sell_pct = 0.0125        # STT only on sell side (futures)
+exchange_txn_pct = 0.00173   # NSE F&O rate
+gst_pct = 18.0
+stamp_duty_buy_pct = 0.002
+sebi_fee_pct = 0.0001
+
+[costs.options]
+brokerage_pct = 0.03
+stt_buy_pct = 0.0
+stt_sell_pct = 0.0625        # STT on sell side (on premium)
+exchange_txn_pct = 0.0468    # NSE options rate
+gst_pct = 18.0
+stamp_duty_buy_pct = 0.003
+sebi_fee_pct = 0.0001
+
+# ── Risk limits ──────────────────────────────────────────────────────────────
+
+[risk]
+max_gross_exposure_pct = 200
+max_single_position_pct = 20
+max_sector_exposure_pct = 30
+drawdown_level1_pct = 10     # Alert + reduce
+drawdown_level2_pct = 15     # Pause new entries
+drawdown_kill_switch_pct = 25 # Flatten everything
+
+# ── Broker ───────────────────────────────────────────────────────────────────
+
+[broker]
+name = "breeze"
+rate_limit_per_second = 5
+ws_heartbeat_timeout_s = 30
+ws_reconnect_max_retries = 10
+
+# ── Alerts ───────────────────────────────────────────────────────────────────
+
+[alerts]
+telegram_bot_token_env = "TELEGRAM_BOT_TOKEN"
+telegram_chat_id_env = "TELEGRAM_CHAT_ID"

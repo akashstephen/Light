@@ -1,0 +1,44 @@
+"""Market constants for Indian markets (NSE/BSE)."""
+
+from __future__ import annotations
+
+import datetime
+from zoneinfo import ZoneInfo
+
+IST = ZoneInfo("Asia/Kolkata")
+
+MARKET_OPEN = datetime.time(9, 15, tzinfo=IST)
+MARKET_CLOSE = datetime.time(15, 30, tzinfo=IST)
+PRE_OPEN_START = datetime.time(9, 0, tzinfo=IST)
+PRE_OPEN_END = datetime.time(9, 8, tzinfo=IST)
+
+# NSE holidays for 2026 (update annually)
+# Source: https://www.nseindia.com/resources/exchange-communication-holidays
+NSE_HOLIDAYS: frozenset[datetime.date] = frozenset(
+    {
+        datetime.date(2026, 1, 26),  # Republic Day
+        datetime.date(2026, 3, 10),  # Maha Shivaratri
+        datetime.date(2026, 3, 30),  # Id-Ul-Fitr (Eid)
+        datetime.date(2026, 3, 31),  # Id-Ul-Fitr (Eid)
+        datetime.date(2026, 4, 2),  # Ram Navami
+        datetime.date(2026, 4, 3),  # Good Friday
+        datetime.date(2026, 4, 14),  # Dr. Ambedkar Jayanti
+        datetime.date(2026, 5, 1),  # Maharashtra Day
+        datetime.date(2026, 6, 5),  # Id-Ul-Zuha (Bakri Id)
+        datetime.date(2026, 7, 6),  # Muharram
+        datetime.date(2026, 8, 15),  # Independence Day
+        datetime.date(2026, 8, 19),  # Parsi New Year
+        datetime.date(2026, 10, 2),  # Mahatma Gandhi Jayanti
+        datetime.date(2026, 10, 20),  # Diwali (Laxmi Puja)
+        datetime.date(2026, 10, 21),  # Diwali Balipratipada
+        datetime.date(2026, 11, 5),  # Guru Nanak Jayanti
+        datetime.date(2026, 12, 25),  # Christmas
+    }
+)
+
+
+def is_trading_day(d: datetime.date) -> bool:
+    """Check if a date is a trading day (not weekend, not holiday)."""
+    if d.weekday() >= 5:  # Saturday=5, Sunday=6
+        return False
+    return d not in NSE_HOLIDAYS

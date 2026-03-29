@@ -207,7 +207,7 @@ class TestRebalance:
     ) -> None:
         portfolio.add_strategy("alpha", allocation_pct=0.5, max_drawdown=0.1)
         portfolio.add_strategy("beta", allocation_pct=0.3, max_drawdown=0.15)
-        with pytest.raises(PortfolioError, match="exceeds 1.0"):
+        with pytest.raises(PortfolioError, match=r"exceeds 1\.0"):
             portfolio.rebalance_allocations({"alpha": 0.6, "beta": 0.5})
 
     def test_rebalance_unknown_strategy_raises(

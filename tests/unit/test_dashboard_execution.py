@@ -9,7 +9,6 @@ import pytest
 from light.core.types import CostBreakdown, Position, Side, TradeRecord
 from light.dashboard.execution import ExecutionDashboard
 
-
 # ── Fixtures ────────────────────────────────────────────────────────────────
 
 
@@ -45,7 +44,10 @@ def trades() -> list[TradeRecord]:
     d2 = date(2024, 1, 16)
     return [
         TradeRecord(d1, "RELIANCE", Side.BUY, 10, 2400.0, _cost(), d1, "strat_a", "entry"),
-        TradeRecord(d2, "TCS", Side.SELL, 5, 3500.0, _cost(10.0, 8.0, 2.0, 2.16, 1.0, 0.10), d2, "strat_b", "exit"),
+        TradeRecord(
+            d2, "TCS", Side.SELL, 5, 3500.0,
+            _cost(10.0, 8.0, 2.0, 2.16, 1.0, 0.10), d2, "strat_b", "exit",
+        ),
     ]
 
 

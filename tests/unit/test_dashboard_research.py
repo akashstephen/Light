@@ -15,7 +15,6 @@ from light.core.types import (
 )
 from light.dashboard.research import ResearchDashboard
 
-
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
 

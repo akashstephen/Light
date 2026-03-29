@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
@@ -24,6 +24,8 @@ from light.core.types import (
     Trade,
 )
 
+if TYPE_CHECKING:
+    from datetime import date
 
 # ── Fakes ────────────────────────────────────────────────────────────────────
 

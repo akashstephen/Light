@@ -7,7 +7,6 @@ import pytest
 from light.core.types import Order, PortfolioState, Position, Side
 from light.execution.risk_gateway import RiskCheckResult, RiskGateway, RiskLimits
 
-
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
 

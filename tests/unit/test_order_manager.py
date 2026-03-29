@@ -12,7 +12,6 @@ from light.core.errors import (
 from light.core.types import BrokerOrder, OrderStatus, OrderType, Side
 from light.execution.order_manager import AuditEntry, OrderManager
 
-
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
 
@@ -173,7 +172,7 @@ class TestInvalidTransitions:
     def test_created_to_filled_raises(self) -> None:
         mgr = OrderManager()
         order = mgr.submit_order(_make_order())
-        with pytest.raises(InvalidStateTransitionError, match="CREATED.*FILLED"):
+        with pytest.raises(InvalidStateTransitionError, match=r"CREATED.*FILLED"):
             mgr.update_status(order.order_id, OrderStatus.FILLED)
 
     def test_filled_to_cancelled_raises(self) -> None:
@@ -182,7 +181,7 @@ class TestInvalidTransitions:
         mgr.update_status(order.order_id, OrderStatus.SUBMITTED)
         mgr.update_status(order.order_id, OrderStatus.PLACED)
         mgr.update_status(order.order_id, OrderStatus.FILLED)
-        with pytest.raises(InvalidStateTransitionError, match="FILLED.*CANCELLED"):
+        with pytest.raises(InvalidStateTransitionError, match=r"FILLED.*CANCELLED"):
             mgr.update_status(order.order_id, OrderStatus.CANCELLED)
 
     def test_rejected_is_terminal(self) -> None:

@@ -99,9 +99,7 @@ class ExecutionDashboard:
         gross_exposure = sum(abs_values)
         net_exposure = sum(market_values)
         top_position = max(abs_values)
-        concentration = (
-            (top_position / gross_exposure * 100.0) if gross_exposure != 0.0 else 0.0
-        )
+        concentration = (top_position / gross_exposure * 100.0) if gross_exposure != 0.0 else 0.0
 
         return {
             "gross_exposure": gross_exposure,

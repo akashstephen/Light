@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import dash  # type: ignore[import-untyped]
-import dash_bootstrap_components as dbc  # type: ignore[import-untyped]
+import dash  # type: ignore[import-untyped,import-not-found]
+import dash_bootstrap_components as dbc  # type: ignore[import-untyped,import-not-found]
 import numpy as np
-import plotly.graph_objects as go  # type: ignore[import-untyped]
-from dash import html  # type: ignore[import-untyped]
-from plotly.subplots import make_subplots  # type: ignore[import-untyped]
+import plotly.graph_objects as go  # type: ignore[import-untyped,import-not-found]
+from dash import html  # type: ignore[import-untyped,import-not-found]
+from plotly.subplots import make_subplots  # type: ignore[import-untyped,import-not-found]
 
 from light.dashboard.components.cards import kpi_card, section_header
 from light.dashboard.components.tables import styled_table
@@ -24,10 +24,14 @@ _RNG = np.random.default_rng(42)
 def _generate_ohlcv(
     n: int = 100,
     start_price: float = 2800.0,
-) -> dict[str, list]:
+) -> dict[str, list[str | float]]:
     """Generate *n* days of realistic OHLCV data for RELIANCE."""
     dates: list[str] = []
-    opens, highs, lows, closes, volumes = [], [], [], [], []
+    opens: list[str | float] = []
+    highs: list[str | float] = []
+    lows: list[str | float] = []
+    closes: list[str | float] = []
+    volumes: list[str | float] = []
     price = start_price
     base_date = np.datetime64("2024-10-01")
 
@@ -127,7 +131,7 @@ def _generate_orders() -> list[dict[str, object]]:
     return rows
 
 
-def _generate_daily_pnl(n: int = 20) -> dict[str, list]:
+def _generate_daily_pnl(n: int = 20) -> dict[str, list[str | float]]:
     base = np.datetime64("2025-01-01")
     dates = [str(base + np.timedelta64(i, "D")) for i in range(n)]
     pnl = _RNG.normal(1200, 4500, size=n).round(2).tolist()
@@ -238,9 +242,9 @@ def _daily_pnl_chart() -> go.Figure:
 # ---------------------------------------------------------------------------
 
 
-def _compute_kpis() -> dict[str, str | float]:
-    day_pnl = _DAILY_PNL["pnl"][-1]
-    total_pnl = sum(_DAILY_PNL["pnl"])
+def _compute_kpis() -> dict[str, float]:
+    day_pnl = float(_DAILY_PNL["pnl"][-1])
+    total_pnl = float(sum(float(v) for v in _DAILY_PNL["pnl"]))
     open_positions = len(_POSITIONS)
     pending_orders = sum(1 for o in _ORDERS if o["status"] == "PENDING")
     return {

@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
-import dash_bootstrap_components as dbc  # type: ignore[import-untyped]
-from dash import Dash, dcc, html, page_container, page_registry  # type: ignore[import-untyped]
+import dash_bootstrap_components as dbc  # type: ignore[import-untyped,import-not-found]
+from dash import (  # type: ignore[import-untyped,import-not-found]
+    Dash,
+    dcc,
+    html,
+    page_container,
+    page_registry,
+)
 
 from light.dashboard.components.theme import COLORS, NAVBAR_STYLE, PAGE_STYLE, THEME
 

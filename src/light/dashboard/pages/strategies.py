@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import dash  # type: ignore[import-untyped]
-import dash_bootstrap_components as dbc  # type: ignore[import-untyped]
-import plotly.graph_objects as go  # type: ignore[import-untyped]
-from dash import dcc  # type: ignore[import-untyped]
+import dash  # type: ignore[import-untyped,import-not-found]
+import dash_bootstrap_components as dbc  # type: ignore[import-untyped,import-not-found]
+import plotly.graph_objects as go  # type: ignore[import-untyped,import-not-found]
+from dash import dcc  # type: ignore[import-untyped,import-not-found]
 
 from light.dashboard.components.cards import kpi_card, section_header
 from light.dashboard.components.charts import radar_chart as _radar_chart  # noqa: F401
@@ -18,7 +18,7 @@ dash.register_page(__name__, name="Strategies", path="/strategies")
 # Demo data
 # ---------------------------------------------------------------------------
 
-STRATEGIES = [
+STRATEGIES: list[dict[str, str | float | int]] = [
     {
         "name": "Momentum",
         "status": "Active",
@@ -85,15 +85,17 @@ def _apply_theme(fig: go.Figure) -> go.Figure:
 
 def _portfolio_sharpe() -> str:
     """Capital-weighted portfolio Sharpe."""
-    total_cap = sum(s["capital_allocated"] for s in STRATEGIES)
-    weighted = sum(s["sharpe"] * s["capital_allocated"] / total_cap for s in STRATEGIES)
+    total_cap = sum(float(s["capital_allocated"]) for s in STRATEGIES)
+    weighted = sum(
+        float(s["sharpe"]) * float(s["capital_allocated"]) / total_cap for s in STRATEGIES
+    )
     return f"{weighted:.2f}"
 
 
 def _summary_cards() -> dbc.Row:
     total = len(STRATEGIES)
     active = sum(1 for s in STRATEGIES if s["status"] == "Active")
-    total_capital = sum(s["capital_allocated"] for s in STRATEGIES)
+    total_capital = sum(float(s["capital_allocated"]) for s in STRATEGIES)
     return dbc.Row(
         [
             dbc.Col(kpi_card("Total Strategies", str(total)), md=3),
@@ -159,15 +161,14 @@ def _comparison_table() -> object:
 def _multi_radar() -> go.Figure:
     fig = go.Figure()
     for strat, color in zip(STRATEGIES, _STRATEGY_COLORS, strict=True):
-        vals = _RADAR_DATA[strat["name"]]
+        vals = _RADAR_DATA[str(strat["name"])]
         fig.add_trace(
             go.Scatterpolar(
                 r=[*vals, vals[0]],
                 theta=[*_RADAR_CATEGORIES, _RADAR_CATEGORIES[0]],
                 fill="toself",
                 fillcolor=(
-                    f"rgba({int(color[1:3], 16)},"
-                    f"{int(color[3:5], 16)},{int(color[5:7], 16)},0.12)"
+                    f"rgba({int(color[1:3], 16)},{int(color[3:5], 16)},{int(color[5:7], 16)},0.12)"
                 ),
                 line={"color": color, "width": 2},
                 name=strat["name"],

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-import dash_bootstrap_components as dbc  # type: ignore[import-untyped]
-from dash import html  # type: ignore[import-untyped]
+import dash_bootstrap_components as dbc  # type: ignore[import-untyped,import-not-found]
+from dash import html  # type: ignore[import-untyped,import-not-found]
 
 from light.dashboard.components.theme import CARD_STYLE, COLORS
 

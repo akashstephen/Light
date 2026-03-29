@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-import plotly.graph_objects as go  # type: ignore[import-untyped,import-not-found]
+import plotly.graph_objects as go
 
 from light.dashboard.components.theme import COLORS, PLOTLY_TEMPLATE
 

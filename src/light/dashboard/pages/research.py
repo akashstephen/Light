@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import datetime as dt
 
-import dash  # type: ignore[import-untyped,import-not-found]
-import dash_bootstrap_components as dbc  # type: ignore[import-untyped,import-not-found]
+import dash
+import dash_bootstrap_components as dbc
 import numpy as np
-from dash import dcc  # type: ignore[import-untyped,import-not-found]
+from dash import dcc
 
 from light.dashboard.components.cards import kpi_card, section_header
 from light.dashboard.components.charts import (

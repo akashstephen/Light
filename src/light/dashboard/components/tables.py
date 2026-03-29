@@ -4,22 +4,22 @@ from __future__ import annotations
 
 from typing import Any
 
-from dash import dash_table  # type: ignore[import-untyped,import-not-found]
+from dash import dash_table
 
 from light.dashboard.components.theme import COLORS
 
 
 def styled_table(
-    data: list[dict[str, object]],
+    data: list[dict[str, Any]],
     columns: list[dict[str, str]],
     table_id: str = "",
     page_size: int = 15,
 ) -> Any:
     """Dark-themed data table with sorting and pagination."""
-    return dash_table.DataTable(
+    return dash_table.DataTable(  # type: ignore[attr-defined]
         id=table_id or "table",
-        data=data,  # type: ignore[arg-type]
-        columns=columns,  # type: ignore[arg-type]
+        data=data,
+        columns=columns,
         page_size=page_size,
         sort_action="native",
         filter_action="native",

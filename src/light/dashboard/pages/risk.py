@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import dash  # type: ignore[import-untyped,import-not-found]
-import dash_bootstrap_components as dbc  # type: ignore[import-untyped,import-not-found]
+import dash
+import dash_bootstrap_components as dbc
 import numpy as np
-import plotly.graph_objects as go  # type: ignore[import-untyped,import-not-found]
-from dash import dcc, html  # type: ignore[import-untyped,import-not-found]
+import plotly.graph_objects as go
+from dash import dcc, html
 
 from light.dashboard.components.cards import kpi_card, section_header
 from light.dashboard.components.charts import (

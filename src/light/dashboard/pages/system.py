@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-import dash  # type: ignore[import-untyped,import-not-found]
-import dash_bootstrap_components as dbc  # type: ignore[import-untyped,import-not-found]
-import numpy as np  # type: ignore[import-untyped,import-not-found]
-from dash import dash_table, dcc, html  # type: ignore[import-untyped,import-not-found]
+import dash
+import dash_bootstrap_components as dbc
+import numpy as np
+from dash import dash_table, dcc, html
 
 from light.dashboard.components.cards import kpi_card, section_header, status_badge
 from light.dashboard.components.charts import health_gauge, latency_histogram
@@ -248,7 +248,7 @@ layout = html.Div(
         section_header("Recent Logs"),
         dbc.Card(
             dbc.CardBody(
-                dash_table.DataTable(
+                dash_table.DataTable(  # type: ignore[attr-defined]
                     id="system-log-table",
                     columns=[
                         {"name": c, "id": c} for c in ["Timestamp", "Level", "Module", "Message"]

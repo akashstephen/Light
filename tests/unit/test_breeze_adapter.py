@@ -1,0 +1,288 @@
+"""Tests for BreezeAdapter and PaperBroker."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from light.core.errors import BrokerConnectionError, OrderRejectedError
+from light.core.types import (
+    BrokerOrder,
+    Exchange,
+    OrderStatus,
+    OrderType,
+    ProductType,
+    Side,
+)
+from light.execution.breeze_adapter import AuditLogger, BreezeAdapter, RateLimiter
+from light.execution.paper_broker import PaperBroker
+
+# ── Fake Breeze Client ──────────────────────────────────────────────────────
+
+
+class FakeBreezeClient:
+    """Simulates breeze_connect.BreezeConnect for testing."""
+
+    def __init__(self, api_key: str = "test") -> None:
+        self.api_key = api_key
+        self.session_generated = False
+        self.should_fail = False
+
+    def generate_session(self, api_secret: str, session_token: str) -> None:
+        if self.should_fail:
+            msg = "Auth failed"
+            raise RuntimeError(msg)
+        self.session_generated = True
+
+    def place_order(self, **kwargs: Any) -> dict[str, Any]:
+        if self.should_fail:
+            return {"Error": "Order rejected"}
+        return {"Success": {"order_id": "12345"}}
+
+    def cancel_order(self, order_id: str) -> dict[str, Any]:
+        return {"Success": {"order_id": order_id, "status": "Cancelled"}}
+
+    def get_portfolio_positions(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "stock_code": "RELIANCE",
+                "exchange_code": "NSE",
+                "product_type": "CNC",
+                "quantity": "100",
+                "average_price": "2500.0",
+                "ltp": "2550.0",
+                "unrealised_profit": "5000.0",
+            }
+        ]
+
+    def get_order_detail(self, order_id: str) -> dict[str, Any]:
+        return {
+            "Success": {
+                "order_id": order_id,
+                "order_status": "Executed",
+                "filled_quantity": "100",
+                "average_price": "2500.0",
+            }
+        }
+
+    def get_quotes(self, stock_code: str, exchange_code: str) -> dict[str, Any]:
+        return {"last": 2500.0, "bid": 2499.0, "ask": 2501.0}
+
+
+# ── Fixtures ────────────────────────────────────────────────────────────────
+
+
+@pytest.fixture()
+def fake_client() -> FakeBreezeClient:
+    return FakeBreezeClient()
+
+
+@pytest.fixture()
+def adapter(fake_client: FakeBreezeClient, tmp_path: Any) -> BreezeAdapter:
+    audit = AuditLogger(log_dir=tmp_path / "audit")
+    a = BreezeAdapter(breeze_client=fake_client, audit_logger=audit)
+    a.connect({"api_key": "key", "session_token": "tok"})
+    return a
+
+
+@pytest.fixture()
+def sample_order() -> BrokerOrder:
+    return BrokerOrder(
+        symbol="RELIANCE",
+        exchange=Exchange.NSE,
+        side=Side.BUY,
+        order_type=OrderType.LIMIT,
+        product_type=ProductType.CNC,
+        quantity=10,
+        limit_price=2500.0,
+    )
+
+
+# ── BreezeAdapter Tests ────────────────────────────────────────────────────
+
+
+class TestBreezeAdapterConnect:
+    def test_connect_success(self, fake_client: FakeBreezeClient, tmp_path: Any) -> None:
+        audit = AuditLogger(log_dir=tmp_path / "audit")
+        adapter = BreezeAdapter(breeze_client=fake_client, audit_logger=audit)
+        result = adapter.connect({"api_key": "key", "session_token": "tok"})
+        assert result is True
+        assert adapter.is_connected
+
+    def test_connect_failure_raises(self, fake_client: FakeBreezeClient, tmp_path: Any) -> None:
+        fake_client.should_fail = True
+        audit = AuditLogger(log_dir=tmp_path / "audit")
+        adapter = BreezeAdapter(breeze_client=fake_client, audit_logger=audit)
+        with pytest.raises(BrokerConnectionError, match="Connection failed"):
+            adapter.connect({"api_key": "key", "session_token": "tok"})
+
+    def test_not_connected_raises(self, fake_client: FakeBreezeClient, tmp_path: Any) -> None:
+        audit = AuditLogger(log_dir=tmp_path / "audit")
+        adapter = BreezeAdapter(breeze_client=fake_client, audit_logger=audit)
+        with pytest.raises(BrokerConnectionError, match="Not connected"):
+            adapter.place_order(BrokerOrder())
+
+
+class TestBreezeAdapterOrders:
+    def test_place_order_success(
+        self, adapter: BreezeAdapter, sample_order: BrokerOrder
+    ) -> None:
+        result = adapter.place_order(sample_order)
+        assert result.status == OrderStatus.PLACED
+        assert result.broker_order_id == "12345"
+
+    def test_place_order_rejected(
+        self, adapter: BreezeAdapter, fake_client: FakeBreezeClient, sample_order: BrokerOrder
+    ) -> None:
+        fake_client.should_fail = True
+        with pytest.raises(OrderRejectedError):
+            adapter.place_order(sample_order)
+
+    def test_cancel_order(self, adapter: BreezeAdapter) -> None:
+        result = adapter.cancel_order("ORD-001")
+        assert result.status == OrderStatus.CANCELLED
+        assert result.broker_order_id == "ORD-001"
+
+
+class TestBreezeAdapterQueries:
+    def test_get_positions(self, adapter: BreezeAdapter) -> None:
+        positions = adapter.get_positions()
+        assert len(positions) == 1
+        assert positions[0].symbol == "RELIANCE"
+        assert positions[0].exchange == Exchange.NSE
+        assert positions[0].quantity == 100
+        assert positions[0].avg_price == 2500.0
+        assert positions[0].pnl == 5000.0
+
+    def test_get_order_status(self, adapter: BreezeAdapter) -> None:
+        result = adapter.get_order_status("ORD-001")
+        assert result.status == OrderStatus.FILLED
+        assert result.filled_quantity == 100
+        assert result.avg_fill_price == 2500.0
+
+    def test_get_quote(self, adapter: BreezeAdapter) -> None:
+        quote = adapter.get_quote("RELIANCE", "NSE")
+        assert quote["last"] == 2500.0
+        assert quote["bid"] == 2499.0
+
+
+class TestBreezeAdapterParams:
+    def test_order_to_breeze_params(self) -> None:
+        order = BrokerOrder(
+            symbol="INFY",
+            exchange=Exchange.NSE,
+            side=Side.SELL,
+            order_type=OrderType.LIMIT,
+            product_type=ProductType.MIS,
+            quantity=50,
+            limit_price=1500.0,
+            trigger_price=1480.0,
+        )
+        params = BreezeAdapter._order_to_breeze_params(order)
+        assert params["stock_code"] == "INFY"
+        assert params["exchange_code"] == "NSE"
+        assert params["action"] == "sell"
+        assert params["order_type"] == "limit"
+        assert params["product"] == "margin"
+        assert params["quantity"] == "50"
+        assert params["price"] == "1500.0"
+        assert params["stoploss"] == "1480.0"
+
+
+# ── RateLimiter Tests ───────────────────────────────────────────────────────
+
+
+class TestRateLimiter:
+    def test_rate_limiter_tracks_requests(self) -> None:
+        limiter = RateLimiter(max_per_second=10)
+        limiter.acquire()
+        limiter.acquire()
+        assert limiter.current_count == 2
+
+
+# ── AuditLogger Tests ───────────────────────────────────────────────────────
+
+
+class TestAuditLogger:
+    def test_audit_logs_request_and_response(self, tmp_path: Any) -> None:
+        audit = AuditLogger(log_dir=tmp_path / "audit")
+        audit.log_request("test_endpoint", "GET", {"key": "val"})
+        audit.log_response("test_endpoint", 200, {"result": "ok"}, 42.0)
+        entries = audit.entries
+        assert len(entries) == 2
+        assert entries[0]["type"] == "REQUEST"
+        assert entries[1]["type"] == "RESPONSE"
+        assert entries[1]["latency_ms"] == 42.0
+
+    def test_audit_flush_to_file(self, tmp_path: Any) -> None:
+        audit = AuditLogger(log_dir=tmp_path / "audit")
+        audit.log_request("ep", "POST", {})
+        path = audit.flush_to_file()
+        assert path.exists()
+        assert path.stat().st_size > 0
+        assert len(audit.entries) == 0
+
+
+# ── PaperBroker Tests ───────────────────────────────────────────────────────
+
+
+class TestPaperBroker:
+    def test_connect_returns_true(self) -> None:
+        broker = PaperBroker()
+        assert broker.connect({}) is True
+
+    def test_place_order_fills_immediately(self) -> None:
+        broker = PaperBroker()
+        broker.connect({})
+        order = BrokerOrder(
+            symbol="RELIANCE",
+            exchange=Exchange.NSE,
+            side=Side.BUY,
+            quantity=10,
+            limit_price=2500.0,
+        )
+        result = broker.place_order(order)
+        assert result.status == OrderStatus.FILLED
+        assert result.filled_quantity == 10
+        assert result.avg_fill_price == 2500.0
+        assert result.broker_order_id is not None
+
+    def test_position_updated_on_fill(self) -> None:
+        broker = PaperBroker()
+        broker.connect({})
+        order = BrokerOrder(
+            symbol="INFY",
+            exchange=Exchange.NSE,
+            side=Side.BUY,
+            quantity=20,
+            limit_price=1500.0,
+        )
+        broker.place_order(order)
+        positions = broker.get_positions()
+        assert len(positions) == 1
+        assert positions[0].symbol == "INFY"
+        assert positions[0].quantity == 20
+
+    def test_cancel_order(self) -> None:
+        broker = PaperBroker()
+        broker.connect({})
+        order = BrokerOrder(symbol="TCS", side=Side.BUY, quantity=5, limit_price=3000.0)
+        placed = broker.place_order(order)
+        result = broker.cancel_order(placed.broker_order_id or "")
+        assert result.status == OrderStatus.CANCELLED
+
+    def test_disconnect_clears_state(self) -> None:
+        broker = PaperBroker()
+        broker.connect({})
+        broker.place_order(
+            BrokerOrder(symbol="A", side=Side.BUY, quantity=1, limit_price=100.0)
+        )
+        broker.disconnect()
+        with pytest.raises(BrokerConnectionError):
+            broker.get_positions()
+
+    def test_not_connected_raises(self) -> None:
+        broker = PaperBroker()
+        with pytest.raises(BrokerConnectionError):
+            broker.place_order(BrokerOrder())

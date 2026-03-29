@@ -16,8 +16,10 @@ broker = [
     "breeze-connect>=1.0",
 ]
 dashboard = [
-    "streamlit>=1.35",
+    "dash>=2.17",
+    "dash-bootstrap-components>=1.6",
     "plotly>=5.22",
+    "lightweight-charts>=2.0",
 ]
 alerts = [
     "python-telegram-bot>=21.0",

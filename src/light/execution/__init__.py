@@ -4,6 +4,7 @@ from light.execution.breeze_adapter import AuditLogger, BreezeAdapter, RateLimit
 from light.execution.order_manager import OrderManager
 from light.execution.paper_broker import PaperBroker
 from light.execution.position_tracker import PositionTracker
+from light.execution.risk_gateway import RiskCheckResult, RiskGateway
 
 __all__ = [
     "AuditLogger",
@@ -12,4 +13,6 @@ __all__ = [
     "PaperBroker",
     "PositionTracker",
     "RateLimiter",
+    "RiskCheckResult",
+    "RiskGateway",
 ]

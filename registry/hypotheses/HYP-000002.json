@@ -1,0 +1,25 @@
+{
+  "hypothesis_id": "HYP-000002",
+  "status": "draft",
+  "hypothesis_statement": "Mean-reversion in Nifty 50 stocks: 5-day RSI below 30 followed by reversal generates positive risk-adjusted returns",
+  "mechanism": "Short-term liquidity-driven overselling in large-cap NSE stocks, market microstructure effects",
+  "null_hypothesis": "RSI-based mean reversion after costs has Sharpe ratio indistinguishable from zero",
+  "signal_definition": {
+    "type": "mean_reversion",
+    "indicator": "RSI",
+    "period": 5,
+    "threshold_entry": 30,
+    "threshold_exit": 50,
+    "formula": "RSI(close, 5) < 30"
+  },
+  "instrument_universe": "nifty50",
+  "entry_rule": "Buy when 5-day RSI < 30, equal weight across signals",
+  "exit_rule": "Sell when 5-day RSI > 50 or after 10 trading days",
+  "holding_period": "3-10 days",
+  "test_plan": "Walk-forward: 5yr train, 1yr test, 6mo step; min 30 trades/window",
+  "kill_criteria": "OOS Sharpe 95% CI lower bound < 0.2; win rate < 45%; avg loss > 2x avg win",
+  "created_at": "2026-03-29T08:00:00Z",
+  "updated_at": "2026-03-29T08:00:00Z",
+  "author": "akash",
+  "tags": ["mean-reversion", "equity", "large-cap", "RSI"]
+}

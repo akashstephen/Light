@@ -1,0 +1,23 @@
+{
+  "hypothesis_id": "HYP-000001",
+  "status": "draft",
+  "hypothesis_statement": "Stocks in top quintile of 12-1 month momentum outperform Nifty 200 after Indian transaction costs",
+  "mechanism": "Behavioral underreaction to positive information, institutional herding in NSE mid-caps",
+  "null_hypothesis": "After Indian costs (STT 0.1%, brokerage 0.03%, GST 18% on fees), momentum effect is zero or negative",
+  "signal_definition": {
+    "type": "momentum",
+    "lookback_days": 252,
+    "skip_days": 21,
+    "formula": "return[t-22:t-252]"
+  },
+  "instrument_universe": "nifty200",
+  "entry_rule": "Top quintile by signal, equal weight, rebalance monthly",
+  "exit_rule": "Exit when drops out of top quintile at next rebalance",
+  "holding_period": "~30 days",
+  "test_plan": "Walk-forward: 7yr train, 1yr test, 6mo step; min 20 trades/window",
+  "kill_criteria": "OOS Sharpe 95% CI lower bound < 0.3 after costs; max drawdown > 20%",
+  "created_at": "2026-03-29T08:00:00Z",
+  "updated_at": "2026-03-29T08:00:00Z",
+  "author": "akash",
+  "tags": ["momentum", "equity", "nifty200"]
+}

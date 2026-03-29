@@ -9,11 +9,14 @@ A quantitative research and deployment platform for Indian equity markets (NSE/B
 Light is an end-to-end quant platform that takes a trading idea from hypothesis → backtest → paper trading → live execution on ICICI Breeze. It implements the complete Indian market cost stack (STT, GST, stamp duty, SEBI fees) and enforces no-lookahead bias by construction.
 
 **Key features:**
-- **33 modules** covering data ingestion, backtesting, execution, risk management, and observability
+- **33 modules** across 6 phases — data, backtest, execution, portfolio, intraday/options, and autonomous research
 - **Mode-agnostic strategies** — same `on_data()` runs in backtest, paper, and live
 - **No lookahead by construction** — orders fill at next bar's open
 - **Full Indian cost model** — STT by instrument/side, GST on fees only, stamp duty buy-only
-- **596+ tests** with strict mypy, ruff linting, and CI on every push
+- **Options & intraday** — Greeks engine, IV surface, intraday pipeline, market digital twin
+- **Autonomous research** — hypothesis discovery, alpha genome search, strategy cemetery
+- **Interactive dashboard** — Dash/Plotly UI with 6 pages (research, strategies, trading, risk, system)
+- **859+ tests** with strict mypy, ruff linting, and CI on every push
 
 ## Quick Start
 
@@ -27,6 +30,10 @@ uv sync --extra dev
 uv run ruff check src/ tests/
 uv run mypy src/
 uv run pytest tests/ -v --tb=short
+
+# Launch dashboard
+uv run python -m light.dashboard.app
+# → open http://localhost:8050
 ```
 
 See [Getting Started](docs/getting-started.md) for a full tutorial including your first backtest.
@@ -34,20 +41,35 @@ See [Getting Started](docs/getting-started.md) for a full tutorial including you
 ## Architecture
 
 ```
-┌──────────────────────────────────────────────────────┐
-│  Observability: Metrics · Logging · Health Checks    │
-├──────────────────────────────────────────────────────┤
-│  Portfolio: Multi-Strategy · Exposure · Vol Target   │
-├──────────────────────────────────────────────────────┤
-│  Execution: Engine · Orders · Positions · Risk       │
-├──────────────────────────────────────────────────────┤
-│  Research: Backtest · Walk-Forward · Feature Store   │
-├──────────────────────────────────────────────────────┤
-│  Data: Store · Ingester · Symbols · Universe · Costs │
-├──────────────────────────────────────────────────────┤
-│  Core: Types · Protocols · Config · Errors           │
-└──────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────┐
+│  Observability: Metrics · Logging · Health Checks                │
+├──────────────────────────────────────────────────────────────────┤
+│  Research: Discovery Engine · Genome Search · Cemetery           │
+├──────────────────────────────────────────────────────────────────┤
+│  Portfolio: Multi-Strategy · Exposure · Vol Target · Health      │
+├──────────────────────────────────────────────────────────────────┤
+│  Intraday & Options: Pipeline · Greeks · IV Surface · Twin       │
+├──────────────────────────────────────────────────────────────────┤
+│  Execution: Engine · Orders · Positions · Risk · Live Ops        │
+├──────────────────────────────────────────────────────────────────┤
+│  Research: Backtest · Walk-Forward · Feature Store · Registry    │
+├──────────────────────────────────────────────────────────────────┤
+│  Data: Store · Ingester · Symbols · Universe · Costs             │
+├──────────────────────────────────────────────────────────────────┤
+│  Core: Types · Protocols · Config · Errors                       │
+└──────────────────────────────────────────────────────────────────┘
 ```
+
+## Modules (33 Total — All Implemented)
+
+| Phase | Modules | Description |
+|-------|---------|-------------|
+| **1 — Foundation** | M-01 → M-08 | Data ingestion, backtest engine, walk-forward, hypothesis registry, research dashboard |
+| **2 — Execution** | M-09 → M-15 | Breeze adapter, order manager, position tracker, kill switch, risk gateway, execution engine |
+| **3 — Live Ops** | M-16 → M-19 | Live trading ops, execution dashboard, strategy registry, postmortem framework |
+| **4 — Portfolio** | M-20 → M-25 | Multi-strategy portfolio, exposure monitor, volatility targeting, feature store, health scoring, observability |
+| **5 — Intraday & Options** | M-26 → M-29 | Intraday pipeline, options Greeks engine, IV surface constructor, market digital twin |
+| **6 — Research & Learning** | M-30 → M-33 | Hypothesis discovery engine, alpha genome search, strategy cemetery, online cost calibration |
 
 ## Documentation
 
@@ -71,6 +93,7 @@ See [Getting Started](docs/getting-started.md) for a full tutorial including you
 | Language | Python 3.11+ |
 | Data | Apache Parquet + DuckDB |
 | Broker | ICICI Breeze API |
+| Dashboard | Dash + Plotly + Bootstrap |
 | Type Checking | mypy (strict) |
 | Linting | ruff |
 | Testing | pytest + hypothesis |

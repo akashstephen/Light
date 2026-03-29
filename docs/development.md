@@ -219,3 +219,9 @@ git commit -m "feat(module): description"
 6. **GST calculation** — GST (18%) applies to `(brokerage + exchange_fees)`, NOT to trade value. This is a regulatory requirement.
 
 7. **STT asymmetry** — STT rates differ by trade side AND instrument type. Equity delivery charges STT on both buy and sell; futures/options charge only on sell.
+
+8. **mypy `no-any-return`** — `dict[str, Any].get()` returns `Any`, which contaminates downstream expressions. Wrap in explicit `float()`, `bool()`, or `int()` casts to restore type narrowing.
+
+9. **Registry pattern** — JSON files in `registry/` subdirectories use auto-incrementing numeric IDs (`1.json`, `2.json`, etc.). Never assume ID format; always read from disk.
+
+10. **CI runs ruff on BOTH `src/` AND `tests/`** — Always check both locally before pushing. `TC003` (import from TYPE_CHECKING) applies to test files too.

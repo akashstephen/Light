@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 from datetime import date
-from pathlib import Path
+from typing import TYPE_CHECKING
 
-import pandas as pd
 import pytest
 
 from light.core.errors import DataNotFoundError
 from light.data.universe_manager import UniverseManager
 
+if TYPE_CHECKING:
+    from pathlib import Path
 
 # ── Fixtures ─────────────────────────────────────────────────────────────────
 

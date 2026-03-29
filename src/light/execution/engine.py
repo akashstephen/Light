@@ -1,0 +1,265 @@
+"""Execution Engine — orchestrates the live/paper trading pipeline (M-15).
+
+Signal → risk check → order submission → fill → position update → alerts.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+from light.core.types import (
+    BrokerOrder,
+    CostBreakdown,
+    InstrumentType,
+    Order,
+    OrderStatus,
+    Trade,
+)
+
+if TYPE_CHECKING:
+    from light.alerts.telegram import AlertDispatcher
+    from light.core.protocols import BrokerInterfaceProtocol, CostEngineProtocol
+    from light.core.types import PortfolioState
+    from light.execution.order_manager import OrderManager
+    from light.execution.position_tracker import PositionTracker
+    from light.execution.risk_gateway import RiskGateway
+
+logger = logging.getLogger("light.execution.engine")
+
+
+# ── Execution Report ────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class ExecutionReport:
+    """Immutable result of processing a single signal through the pipeline."""
+
+    order: Order
+    accepted: bool
+    rejection_reason: str = ""
+    fill_price: float | None = None
+    fill_quantity: int | None = None
+    cost: CostBreakdown | None = None
+
+
+# ── Execution Engine ────────────────────────────────────────────────────────
+
+
+class ExecutionEngine:
+    """Orchestrates the full trading pipeline.
+
+    Dependencies are injected to keep the engine broker- and mode-agnostic.
+    The same engine runs against :class:`PaperBroker` or :class:`BreezeAdapter`.
+    """
+
+    def __init__(
+        self,
+        broker: BrokerInterfaceProtocol,
+        risk_gateway: RiskGateway,
+        position_tracker: PositionTracker,
+        order_manager: OrderManager,
+        cost_engine: CostEngineProtocol,
+        alert_dispatcher: AlertDispatcher | None = None,
+    ) -> None:
+        self._broker = broker
+        self._risk_gateway = risk_gateway
+        self._position_tracker = position_tracker
+        self._order_manager = order_manager
+        self._cost_engine = cost_engine
+        self._alert_dispatcher = alert_dispatcher
+        self._signals_processed: int = 0
+        self._orders_filled: int = 0
+        self._orders_rejected: int = 0
+
+    # ── Main Pipeline ──────────────────────────────────────────────────
+
+    def process_signals(
+        self,
+        signals: list[Order],
+        portfolio: PortfolioState,
+    ) -> list[ExecutionReport]:
+        """Run every signal through risk → broker → fill → alert pipeline."""
+        reports: list[ExecutionReport] = []
+        for signal in signals:
+            report = self._process_single(signal, portfolio)
+            reports.append(report)
+            self._signals_processed += 1
+        return reports
+
+    # ── Reconciliation ─────────────────────────────────────────────────
+
+    def reconcile(self) -> list[str]:
+        """Reconcile internal positions against the broker."""
+        try:
+            broker_positions = self._broker.get_positions()
+        except Exception as exc:
+            msg = f"Broker reconciliation failed: {exc}"
+            logger.error(msg)
+            if self._alert_dispatcher is not None:
+                self._alert_dispatcher.on_broker_outage(str(exc))
+            return [msg]
+
+        discrepancies = self._position_tracker.reconcile(broker_positions)
+
+        if discrepancies and self._alert_dispatcher is not None:
+            self._alert_dispatcher.on_reconciliation_mismatch(
+                expected={"discrepancies": discrepancies},
+                actual={"count": len(discrepancies)},
+            )
+
+        return discrepancies
+
+    # ── Status ─────────────────────────────────────────────────────────
+
+    def get_status(self) -> dict[str, Any]:
+        """Return a snapshot of the engine's current state."""
+        positions = self._position_tracker.get_all_positions()
+        active_orders = self._order_manager.active_orders
+        return {
+            "signals_processed": self._signals_processed,
+            "orders_filled": self._orders_filled,
+            "orders_rejected": self._orders_rejected,
+            "open_positions": len(positions),
+            "active_orders": len(active_orders),
+        }
+
+    # ── Private Helpers ────────────────────────────────────────────────
+
+    def _process_single(
+        self,
+        signal: Order,
+        portfolio: PortfolioState,
+    ) -> ExecutionReport:
+        """Process one signal end-to-end."""
+        # 1. Risk check
+        risk_result = self._risk_gateway.check_order(signal, portfolio)
+        if not risk_result.passed:
+            self._orders_rejected += 1
+            reason = "; ".join(risk_result.reasons)
+            logger.info("Order rejected by risk gateway: %s", reason)
+            if self._alert_dispatcher is not None:
+                self._alert_dispatcher.on_order_rejected(
+                    order_id=signal.symbol, reason=reason,
+                )
+            return ExecutionReport(
+                order=signal,
+                accepted=False,
+                rejection_reason=reason,
+            )
+
+        # 2. Build BrokerOrder and track in OrderManager
+        broker_order = BrokerOrder(
+            symbol=signal.symbol,
+            side=signal.side,
+            order_type=signal.order_type,
+            quantity=signal.quantity,
+            limit_price=signal.limit_price,
+            strategy_id=signal.strategy_id,
+        )
+        broker_order = self._order_manager.submit_order(broker_order)
+
+        # 3. Place order with broker
+        try:
+            filled_order = self._broker.place_order(broker_order)
+        except Exception as exc:
+            logger.error("Broker place_order failed: %s", exc)
+            self._order_manager.update_status(
+                broker_order.order_id, OrderStatus.REJECTED,
+            )
+            self._orders_rejected += 1
+            if self._alert_dispatcher is not None:
+                self._alert_dispatcher.on_broker_outage(str(exc))
+            return ExecutionReport(
+                order=signal,
+                accepted=False,
+                rejection_reason=f"Broker error: {exc}",
+            )
+
+        # 4. Update OrderManager with broker response
+        self._sync_order_status(broker_order.order_id, filled_order)
+
+        # 5. Handle fill
+        cost: CostBreakdown | None = None
+        if filled_order.status == OrderStatus.FILLED:
+            self._orders_filled += 1
+            self._position_tracker.apply_fill(
+                symbol=filled_order.symbol,
+                side=filled_order.side,
+                quantity=filled_order.filled_quantity,
+                price=filled_order.avg_fill_price,
+                strategy_id=signal.strategy_id,
+            )
+            cost = self._compute_cost(filled_order)
+            if self._alert_dispatcher is not None:
+                self._alert_dispatcher.on_trade_executed(
+                    symbol=filled_order.symbol,
+                    side=filled_order.side.value,
+                    qty=filled_order.filled_quantity,
+                    price=filled_order.avg_fill_price,
+                )
+
+        return ExecutionReport(
+            order=signal,
+            accepted=True,
+            fill_price=filled_order.avg_fill_price or None,
+            fill_quantity=filled_order.filled_quantity or None,
+            cost=cost,
+        )
+
+    def _sync_order_status(
+        self,
+        order_id: str,
+        filled_order: BrokerOrder,
+    ) -> None:
+        """Advance the OrderManager state machine to match broker response."""
+        current = self._order_manager.get_order(order_id)
+
+        # SUBMITTED → PLACED
+        if (
+            current.status == OrderStatus.SUBMITTED
+            and filled_order.status
+            in {
+                OrderStatus.PLACED,
+                OrderStatus.FILLED,
+                OrderStatus.PARTIALLY_FILLED,
+            }
+        ):
+            self._order_manager.update_status(
+                order_id,
+                OrderStatus.PLACED,
+                broker_order_id=filled_order.broker_order_id,
+            )
+
+        # PLACED → terminal
+        if filled_order.status in {
+            OrderStatus.FILLED,
+            OrderStatus.PARTIALLY_FILLED,
+        }:
+            self._order_manager.update_status(
+                order_id,
+                filled_order.status,
+                filled_quantity=filled_order.filled_quantity,
+                avg_fill_price=filled_order.avg_fill_price,
+            )
+        elif filled_order.status == OrderStatus.REJECTED:
+            self._order_manager.update_status(
+                order_id, OrderStatus.REJECTED,
+            )
+
+    def _compute_cost(self, filled_order: BrokerOrder) -> CostBreakdown | None:
+        """Compute transaction costs for a filled order."""
+        try:
+            trade = Trade(
+                symbol=filled_order.symbol,
+                side=filled_order.side,
+                quantity=filled_order.filled_quantity,
+                price=filled_order.avg_fill_price,
+                instrument_type=InstrumentType.EQUITY_DELIVERY,
+                exchange=filled_order.exchange,
+            )
+            return self._cost_engine.compute_costs(trade)
+        except Exception:
+            logger.exception("Cost computation failed for %s", filled_order.order_id)
+            return None

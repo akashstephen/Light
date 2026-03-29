@@ -11,13 +11,12 @@ Covers:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import date
 
-import numpy as np
 import pandas as pd
 import pytest
 
+from light.backtest.engine import BacktestEngine
 from light.core.errors import BacktestError
 from light.core.types import (
     BacktestConfig,
@@ -28,8 +27,6 @@ from light.core.types import (
     Side,
     Trade,
 )
-from light.backtest.engine import BacktestEngine
-
 
 # ── Fakes ────────────────────────────────────────────────────────────────────
 
@@ -288,7 +285,7 @@ class TestPortfolioAccounting:
         result = engine.run(strategy, data)
 
         trade = result.trades[0]
-        expected_cost = trade.quantity * trade.price + trade.cost.total
+        trade.quantity * trade.price + trade.cost.total
         # Equity on fill day should be initial - cost + position value
         assert result.equity_curve[0][1] == pytest.approx(1_000_000.0)
 

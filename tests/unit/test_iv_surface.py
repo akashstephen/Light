@@ -9,21 +9,19 @@ from __future__ import annotations
 import datetime as dt
 
 import numpy as np
-import pytest
 
 from light.options.iv_surface import (
     Dislocation,
     IVSurface,
     IVSurfaceSlice,
-    SVIParams,
     SurfaceMetrics,
+    SVIParams,
     build_surface,
     build_surface_slice,
     detect_dislocations,
     extract_metrics,
     fit_svi,
 )
-
 
 # ---------------------------------------------------------------------------
 # Helpers

@@ -74,11 +74,20 @@ packages = ["light"]
 
 [[tool.mypy.overrides]]
 module = [
+    "dash.*",
+    "dash_bootstrap_components.*",
+    "plotly.*",
+    "lightweight_charts.*",
+]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = [
     "light.dashboard.app",
     "light.dashboard.components.*",
     "light.dashboard.pages.*",
 ]
-ignore_errors = true
+disallow_untyped_calls = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

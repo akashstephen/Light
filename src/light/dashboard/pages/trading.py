@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-import dash  # type: ignore[import-untyped,import-not-found]
-import dash_bootstrap_components as dbc  # type: ignore[import-untyped,import-not-found]
+from typing import Any
+
+import dash
+import dash_bootstrap_components as dbc
 import numpy as np
-import plotly.graph_objects as go  # type: ignore[import-untyped,import-not-found]
-from dash import html  # type: ignore[import-untyped,import-not-found]
-from plotly.subplots import make_subplots  # type: ignore[import-untyped,import-not-found]
+import plotly.graph_objects as go
+from dash import html
+from plotly.subplots import make_subplots
 
 from light.dashboard.components.cards import kpi_card, section_header
 from light.dashboard.components.tables import styled_table
@@ -24,14 +26,14 @@ _RNG = np.random.default_rng(42)
 def _generate_ohlcv(
     n: int = 100,
     start_price: float = 2800.0,
-) -> dict[str, list[str | float]]:
+) -> dict[str, list[Any]]:
     """Generate *n* days of realistic OHLCV data for RELIANCE."""
-    dates: list[str] = []
-    opens: list[str | float] = []
-    highs: list[str | float] = []
-    lows: list[str | float] = []
-    closes: list[str | float] = []
-    volumes: list[str | float] = []
+    dates: list[Any] = []
+    opens: list[Any] = []
+    highs: list[Any] = []
+    lows: list[Any] = []
+    closes: list[Any] = []
+    volumes: list[Any] = []
     price = start_price
     base_date = np.datetime64("2024-10-01")
 
@@ -131,7 +133,7 @@ def _generate_orders() -> list[dict[str, object]]:
     return rows
 
 
-def _generate_daily_pnl(n: int = 20) -> dict[str, list[str | float]]:
+def _generate_daily_pnl(n: int = 20) -> dict[str, list[Any]]:
     base = np.datetime64("2025-01-01")
     dates = [str(base + np.timedelta64(i, "D")) for i in range(n)]
     pnl = _RNG.normal(1200, 4500, size=n).round(2).tolist()
@@ -185,7 +187,7 @@ def _candlestick_chart() -> go.Figure:
     )
 
     vol_colors = [
-        COLORS["green"] if c >= o else COLORS["red"]
+        COLORS["green"] if float(c) >= float(o) else COLORS["red"]
         for o, c in zip(_OHLCV["open"], _OHLCV["close"], strict=True)
     ]
     fig.add_trace(
@@ -217,7 +219,7 @@ def _candlestick_chart() -> go.Figure:
 
 def _daily_pnl_chart() -> go.Figure:
     """Bar chart — green for profit days, red for loss."""
-    colors = [COLORS["green"] if v >= 0 else COLORS["red"] for v in _DAILY_PNL["pnl"]]
+    colors = [COLORS["green"] if float(v) >= 0 else COLORS["red"] for v in _DAILY_PNL["pnl"]]
     fig = go.Figure(
         go.Bar(
             x=_DAILY_PNL["date"],

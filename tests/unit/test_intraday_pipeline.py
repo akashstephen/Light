@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import datetime as dt
 
-import numpy as np
 import pytest
 
 from light.core.constants import IST
@@ -20,7 +19,6 @@ from light.intraday.pipeline import (
     Timeframe,
     generate_sample_bars,
 )
-
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -94,8 +92,8 @@ class TestIntradayStoreWrite:
     def test_dedup_on_reappend(self, store: IntradayStore) -> None:
         bars = _make_session_bars(n_bars=5)
         store.append_bars(bars)
-        # Re-append same bars
-        count2 = store.append_bars(bars)
+        # Re-append same bars — should dedup
+        store.append_bars(bars)
         # Dedup should mean no *net* new records
         df = store.get_bars(["RELIANCE"], _SESSION_START, _SESSION_END)
         assert len(df) == 5

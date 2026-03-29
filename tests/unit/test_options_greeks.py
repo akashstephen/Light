@@ -9,7 +9,6 @@ from __future__ import annotations
 import math
 
 import numpy as np
-import pytest
 
 from light.options.greeks import (
     GreeksResult,
@@ -20,7 +19,6 @@ from light.options.greeks import (
     implied_volatility,
     portfolio_greeks,
 )
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -265,8 +263,6 @@ class TestPortfolioGreeks:
 
     def test_delta_hedge_near_zero(self) -> None:
         """Long call + short delta shares → portfolio delta ≈ 0."""
-        g = bs_greeks(100.0, 100.0, 1.0, 0.05, 0.20, True)
-        call_delta = float(g.delta[0])
         pg = portfolio_greeks(
             s=[100.0, 100.0],
             k=[100.0, 100.0],

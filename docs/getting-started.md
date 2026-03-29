@@ -193,17 +193,31 @@ Light/
 ├── src/light/         # All source code
 │   ├── core/          # Shared types, protocols, config
 │   ├── data/          # Data ingestion and storage
-│   ├── costs/         # Transaction cost engine
-│   ├── backtest/      # Backtest engine
-│   ├── execution/     # Order management, broker adapters
+│   ├── costs/         # Transaction cost engine + online calibration
+│   ├── backtest/      # Backtest engine + walk-forward
+│   ├── research/      # Hypothesis, strategy registry, discovery, genome search
+│   ├── execution/     # Order management, broker adapters, live ops
+│   ├── portfolio/     # Multi-strategy, exposure, vol targeting
+│   ├── intraday/      # Intraday pipeline
+│   ├── options/       # Greeks engine, IV surface
+│   ├── simulation/    # Market digital twin
+│   ├── dashboard/     # Dash/Plotly dashboard (6 pages)
+│   ├── observability/ # Metrics, logging, health checks
 │   └── ...            # See architecture-overview.md
-├── tests/             # Test suite (596+ tests)
+├── tests/             # Test suite (859+ tests)
 ├── config/            # TOML configuration
 ├── docs/              # Documentation (you are here)
-└── specs/             # Module specifications
+└── specs/             # Module specifications (33)
 ```
 
 ## Next Steps
+
+- Launch the **dashboard** to explore strategies and monitor trading:
+  ```bash
+  uv run python -m light.dashboard.app
+  # → open http://localhost:8050
+  ```
+  The dashboard has 6 pages: Home, Research, Strategies, Trading, Risk, and System.
 
 - Read the [Architecture Overview](architecture-overview.md) for system design
 - Browse [Module Documentation](modules/) for detailed API references

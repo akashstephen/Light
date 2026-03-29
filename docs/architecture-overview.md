@@ -106,6 +106,14 @@ ExposureMonitor → AlertDispatcher → Telegram
 | M-23 | Feature Store | 2 | Versioned Parquet feature caching |
 | M-24 | Health Scoring | 5 | Composite 0–100 system health |
 | M-25 | Observability | 6 | Metrics, structured logging, health checks |
+| M-26 | Intraday Pipeline | 2 | Sub-daily bar aggregation, session management |
+| M-27 | Options Greeks | 1 | Black-Scholes, delta/gamma/theta/vega, IV solver |
+| M-28 | IV Surface | 1 | Strike × expiry surface, smile interpolation |
+| M-29 | Digital Twin | 2 | Market microstructure simulator |
+| M-30 | Hypothesis Discovery | 2 | Autonomous hypothesis generation, 7 generators |
+| M-31 | Alpha Genome Search | 2 | Evolutionary strategy search, 6-gene genomes |
+| M-32 | Strategy Cemetery | 2 | Dead strategy archive, resurrection scanning |
+| M-33 | Online Cost Calibration | 1 | EWMA cost models from live fills |
 
 ## Indian Market Cost Model
 
@@ -133,6 +141,7 @@ A critical domain-specific feature. The cost engine implements the complete regu
 | Testing | pytest + hypothesis | Property-based testing |
 | CI | GitHub Actions | Automated on every push |
 | Alerts | Telegram Bot API | Real-time notifications |
+| Dashboard | Dash + Plotly | Interactive web UI (port 8050) |
 
 ## Directory Structure
 
@@ -141,21 +150,26 @@ Light/
 ├── src/light/
 │   ├── core/          # Types, protocols, config, errors, constants
 │   ├── data/          # DataStore, ingester, symbol master, universe
-│   ├── costs/         # CostEngine (Indian market costs)
+│   ├── costs/         # CostEngine, OnlineCostCalibrator
 │   ├── backtest/      # BacktestEngine, walk-forward validation
-│   ├── research/      # Hypothesis, strategy, feature store, postmortem
-│   ├── execution/     # Engine, orders, positions, broker adapters
+│   ├── research/      # Hypothesis, strategy, feature store, postmortem,
+│   │                  # discovery engine, genome search, cemetery
+│   ├── execution/     # Engine, orders, positions, broker adapters, live ops
 │   ├── portfolio/     # Multi-strategy, exposure, vol targeting, health
 │   ├── safety/        # Kill switch, circuit breaker
 │   ├── alerts/        # Telegram client + dispatcher
-│   ├── dashboard/     # Research + execution dashboards
+│   ├── intraday/      # Intraday pipeline, session management
+│   ├── options/       # Greeks engine, IV surface constructor
+│   ├── simulation/    # Market digital twin
+│   ├── dashboard/     # Dash/Plotly UI (6 pages)
 │   ├── observability/ # Metrics, logging, health checks
 │   └── strategies/    # User strategy implementations
 ├── tests/
-│   ├── unit/          # 590+ unit tests
+│   ├── unit/          # 840+ unit tests across 37 test files
 │   └── acceptance/    # Gate 2 & Gate 3 invariant tests
 ├── config/            # TOML configuration files
-├── specs/             # 29 module specifications
+├── specs/             # 33 module specifications
+├── registry/          # JSON registries (hypotheses, strategies, etc.)
 └── docs/              # This documentation
 ```
 

@@ -2,7 +2,7 @@
 
 ## Overview
 
-Light has a comprehensive test suite with **596+ tests** across 33 test modules. Tests are organized into three categories: unit tests, acceptance tests, and integration tests.
+Light has a comprehensive test suite with **859+ tests** across 40 test modules. Tests are organized into three categories: unit tests, acceptance tests, and integration tests.
 
 ## Running Tests
 
@@ -76,6 +76,14 @@ Each module has a corresponding test file. Tests use **fake implementations** (n
 | `test_telegram_alerts.py` | `light.alerts.telegram` | 19 | Alert dispatch, formatting |
 | `test_dashboard_execution.py` | `light.dashboard.execution` | 12 | Positions, PnL, risk summary |
 | `test_observability.py` | `light.observability.metrics` | 29 | Counters, gauges, histograms, structured logging |
+| `test_intraday_pipeline.py` | `light.intraday.pipeline` | 22 | Bar aggregation, session tracking |
+| `test_options_greeks.py` | `light.options.greeks` | 25 | Black-Scholes, Greeks, IV solver |
+| `test_iv_surface.py` | `light.options.iv_surface` | 22 | Surface construction, smile interpolation |
+| `test_digital_twin.py` | `light.simulation.digital_twin` | 31 | Market simulation, LOB replay |
+| `test_discovery.py` | `light.research.discovery` | 41 | Hypothesis generators, priority ranking, dedup, gates |
+| `test_genome_search.py` | `light.research.genome_search` | 43 | Genome schema, evolution, crossover, mutation |
+| `test_cemetery.py` | `light.research.cemetery` | 22 | Burial, resurrection scan, failure mining |
+| `test_cost_calibrator.py` | `light.costs.calibrator` | 21 | EWMA models, time buckets, decay |
 
 ### Acceptance Tests (`tests/acceptance/`)
 

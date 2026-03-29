@@ -1,0 +1,850 @@
+# Execution Layer Modules
+
+> Module reference for `light.execution` — the trading pipeline from signal intake through
+> broker interaction, position tracking, risk enforcement, and live-operations safety layers.
+
+---
+
+## Table of Contents
+
+- [ExecutionEngine](#executionengine) — `light.execution.engine`
+- [OrderManager](#ordermanager) — `light.execution.order_manager`
+- [PositionTracker](#positiontracker) — `light.execution.position_tracker`
+- [RiskGateway](#riskgateway) — `light.execution.risk_gateway`
+- [PaperBroker](#paperbroker) — `light.execution.paper_broker`
+- [BreezeAdapter](#breezeadapter) — `light.execution.breeze_adapter`
+- [LiveTradingSession & Live Ops](#livetradingsession--live-ops) — `light.execution.live_ops`
+
+---
+
+## ExecutionEngine
+
+**Module:** `light.execution.engine`
+
+Orchestrates the full **Signal → Risk → Order → Fill → Position → Alert** trading pipeline.
+Broker-agnostic — runs identically against `PaperBroker` or `BreezeAdapter`.
+
+### ExecutionReport
+
+Immutable (frozen dataclass) result of processing a single signal through the pipeline.
+
+| Parameter          | Type                   | Description                                         |
+|--------------------|------------------------|-----------------------------------------------------|
+| `order`            | `Order`                | The original signal order                           |
+| `accepted`         | `bool`                 | Whether the order was accepted and processed        |
+| `rejection_reason` | `str`                  | Reason if rejected (default `""`)                   |
+| `fill_price`       | `float \| None`        | Average fill price if filled                        |
+| `fill_quantity`    | `int \| None`          | Quantity filled                                     |
+| `cost`             | `CostBreakdown \| None`| Transaction cost breakdown if filled                |
+
+### Constructor
+
+```python
+ExecutionEngine(
+    broker: BrokerInterfaceProtocol,
+    risk_gateway: RiskGateway,
+    position_tracker: PositionTracker,
+    order_manager: OrderManager,
+    cost_engine: CostEngineProtocol,
+    alert_dispatcher: AlertDispatcher | None = None,
+)
+```
+
+All dependencies are injected, making the engine testable with any combination of paper/live
+broker and custom risk limits.
+
+### Public Methods
+
+#### `process_signals(signals: list[Order], portfolio: PortfolioState) -> list[ExecutionReport]`
+
+Main pipeline entry point. Processes each signal sequentially through the full pipeline.
+
+- **Returns:** One `ExecutionReport` per signal.
+- **Side effects:** Increments `_signals_processed`.
+
+#### `reconcile() -> list[str]`
+
+End-of-day reconciliation against broker-reported positions.
+
+- Calls `broker.get_positions()` and passes results to `PositionTracker.reconcile()`.
+- On mismatch, dispatches an alert (if `AlertDispatcher` is configured).
+- Catches broker exceptions, logs as `ERROR`, returns error message.
+- **Returns:** List of discrepancy strings (empty = clean reconciliation).
+
+#### `get_status() -> dict[str, Any]`
+
+Snapshot of engine state for monitoring dashboards.
+
+**Returned keys:** `signals_processed`, `orders_filled`, `orders_rejected`,
+`open_positions`, `active_orders`.
+
+### Internal Pipeline (`_process_single`)
+
+Each signal follows a strict state-machine progression:
+
+```
+Order (signal)
+  │  risk_gateway.check_order()
+  ▼
+Risk Check
+  │  broker.place_order(copy.copy(order))   ← shallow copy prevents state corruption
+  ▼
+Broker Placement
+  │  _sync_order_status()
+  ▼
+State Machine   CREATED → SUBMITTED → PLACED → FILLED
+  │  position_tracker.apply_fill()
+  ▼
+Position Update (weighted-average cost)
+  │  alert_dispatcher.on_trade_executed()
+  ▼
+ExecutionReport
+```
+
+**Step-by-step:**
+
+1. **Risk check** — `risk_gateway.check_order(signal, portfolio)`. If rejected:
+   increment `_orders_rejected`, dispatch alert, return rejected report.
+2. **Build & track** — Create `BrokerOrder`, call `order_manager.submit_order()` (→ CREATED),
+   advance to SUBMITTED.
+3. **Broker placement** — Pass `copy.copy(broker_order)` to the broker. On failure: mark
+   REJECTED, return error report.
+4. **Status sync** — `_sync_order_status()` advances the state machine to match broker
+   response (SUBMITTED → PLACED → FILLED/REJECTED).
+5. **Fill processing** — On fill: increment `_orders_filled`, call
+   `position_tracker.apply_fill()`, compute costs, dispatch trade-executed alert.
+6. **Return report** — `ExecutionReport` with fill price, quantity, and cost breakdown.
+
+### Design Decisions
+
+| Decision | Rationale |
+|----------|-----------|
+| **`copy.copy()` before `place_order`** | `PaperBroker.place_order()` mutates the order object in-place (setting status, fill fields). Without a shallow copy the same object reference lives inside `OrderManager`, causing state corruption. |
+| **Sequential signal processing** | Ensures deterministic order-of-operations and avoids race conditions with shared position state. |
+| **Cost computation is non-blocking** | If `cost_engine` throws, the fill is still recorded — cost returns `None` rather than failing the order. |
+
+---
+
+## OrderManager
+
+**Module:** `light.execution.order_manager`
+
+Tracks orders through a validated state machine with idempotency and a full audit log.
+
+### AuditEntry
+
+Immutable record of a single state transition.
+
+| Field        | Type               | Description                          |
+|--------------|--------------------|--------------------------------------|
+| `order_id`   | `str`              | Unique order identifier              |
+| `from_status`| `OrderStatus`      | Previous state                       |
+| `to_status`  | `OrderStatus`      | New state                            |
+| `timestamp`  | `datetime`         | UTC timestamp of transition          |
+| `details`    | `dict[str, Any]`   | Additional context (fill qty, etc.)  |
+
+### Constructor
+
+```python
+OrderManager()
+```
+
+Initializes with empty order dictionary, idempotency-key map, and audit log.
+
+### Public Methods
+
+#### `submit_order(order: BrokerOrder) -> BrokerOrder`
+
+Validate and begin tracking an order.
+
+- Sets `order.status = CREATED` and `order.created_at = now()`.
+- Records idempotency key mapping (`key → order_id`).
+- Appends `AuditEntry` to the log.
+- **Raises:** `ExecutionError` if `order_id` is missing;
+  `DuplicateOrderError` if the `order_id` or `idempotency_key` already exists.
+
+#### `update_status(order_id: str, new_status: OrderStatus, **kwargs) -> BrokerOrder`
+
+Transition an order to a new status, enforcing state-machine rules.
+
+**Valid transitions (`_VALID_TRANSITIONS`):**
+
+| Current State      | Allowed Targets                            |
+|--------------------|--------------------------------------------|
+| CREATED            | SUBMITTED, CANCELLED                       |
+| SUBMITTED          | PLACED, REJECTED                           |
+| PLACED             | PARTIALLY_FILLED, FILLED, CANCELLED        |
+| PARTIALLY_FILLED   | PARTIALLY_FILLED, FILLED, CANCELLED        |
+| FILLED             | *(terminal — no outbound transitions)*     |
+| REJECTED           | *(terminal)*                               |
+| CANCELLED          | *(terminal)*                               |
+
+**Recognised kwargs applied to the order:** `filled_quantity`, `avg_fill_price`,
+`broker_order_id`.
+
+- **Raises:** `ExecutionError` if `order_id` not found;
+  `InvalidStateTransitionError` if transition is illegal.
+
+#### `get_order(order_id: str) -> BrokerOrder`
+
+Retrieve order by ID. Raises `ExecutionError` if not found.
+
+#### `get_orders_by_status(status: OrderStatus) -> list[BrokerOrder]`
+
+Query all orders currently in the given state.
+
+#### `cancel_order(order_id: str) -> BrokerOrder`
+
+Cancel an order if in a cancellable state (CREATED, SUBMITTED, PLACED, or
+PARTIALLY_FILLED). Delegates to `update_status(…, CANCELLED)`.
+
+- **Raises:** `InvalidStateTransitionError` if order is in a terminal state.
+
+#### `get_audit_log(order_id: str | None = None) -> list[AuditEntry]`
+
+- **`order_id=None`** — returns the complete audit log.
+- **`order_id` provided** — returns entries for that order only.
+
+#### `active_orders` *(property)*
+
+List of orders **not** in terminal states — useful for monitoring.
+
+### Design Decisions
+
+| Decision | Rationale |
+|----------|-----------|
+| **Idempotency keys** | Prevent duplicate order submissions across retries or replayed signals. |
+| **Frozen audit entries** | Immutable records ensure the audit trail cannot be tampered with after the fact. |
+| **Strict state machine** | Invalid transitions raise immediately rather than silently corrupting state. |
+
+---
+
+## PositionTracker
+
+**Module:** `light.execution.position_tracker`
+
+Maintains internal position state using the **weighted-average cost** method with end-of-day
+reconciliation against broker-reported positions.
+
+### Constructor
+
+```python
+PositionTracker()
+```
+
+Initializes with an empty positions dictionary.
+
+### Public Methods
+
+#### `apply_fill(symbol: str, side: Side, quantity: int, price: float, strategy_id: str = "") -> Position`
+
+Update position on a fill event.
+
+**BUY logic (weighted-average):**
+
+```
+total_cost = existing_qty × existing_avg + new_qty × new_price
+new_avg    = total_cost / (existing_qty + new_qty)
+```
+
+**SELL logic:**
+
+- Reduces quantity at the existing average price (no cost-basis adjustment).
+- If quantity reaches zero the position is removed from tracking.
+
+**Validation — raises `ExecutionError` if:**
+
+- `quantity ≤ 0` or `price < 0`.
+- Selling more than held (no shorting allowed).
+
+**Returns:** Updated `Position` object.
+
+#### `get_position(symbol: str) -> Position | None`
+
+Current position for a symbol. Returns `None` if not held.
+
+#### `get_all_positions() -> list[Position]`
+
+All open positions.
+
+#### `get_portfolio_value(prices: dict[str, float]) -> float`
+
+Total portfolio market value: `Σ(qty × price)` for each held symbol.
+
+- **Raises:** `ExecutionError` if a held symbol is missing from `prices`.
+
+#### `reconcile(broker_positions: list[BrokerPosition]) -> list[str]`
+
+Compare internal state against broker-reported positions.
+
+**Checks performed:**
+
+| Check | Detail |
+|-------|--------|
+| Missing on broker | Internal position exists but broker doesn't report it |
+| Missing internally | Broker reports a position we don't track |
+| Quantity mismatch  | Exact match required |
+| Price mismatch     | Tolerance: ±₹0.01 |
+
+Returns a list of human-readable discrepancy messages (empty = clean).
+Does **not** auto-correct — discrepancies are surfaced for manual review.
+
+#### `flatten_all() -> list[Order]`
+
+Generate `MARKET SELL` orders to close every open position (circuit breaker / session close).
+
+Each returned `Order` has `side=SELL`, `order_type=MARKET`, `reason="flatten_all"`.
+
+---
+
+## RiskGateway
+
+**Module:** `light.execution.risk_gateway`
+
+Pre-trade risk gatekeeper between strategy signals and order submission.
+
+### RiskLimits
+
+Frozen dataclass encapsulating all configurable risk thresholds.
+
+| Field                | Type    | Default          | Description                        |
+|----------------------|---------|------------------|------------------------------------|
+| `max_order_value`    | `float` | `500_000.0`      | Max ₹ per order                    |
+| `max_position_pct`   | `float` | `0.10`           | Max portfolio % per symbol (10%)   |
+| `max_daily_orders`   | `int`   | `50`             | Daily order count limit            |
+| `max_daily_turnover` | `float` | `5_000_000.0`    | Daily volume limit (₹50 lakh)      |
+| `max_open_positions` | `int`   | `20`             | Max simultaneous holdings          |
+
+### RiskCheckResult
+
+Frozen dataclass with the outcome of a risk evaluation.
+
+| Field     | Type             | Description                          |
+|-----------|------------------|--------------------------------------|
+| `passed`  | `bool`           | `True` if all checks pass            |
+| `reasons` | `tuple[str, …]`  | Human-readable rejection reasons     |
+| `order`   | `Order`          | Reference to the checked order       |
+
+### Constructor
+
+```python
+RiskGateway(limits: RiskLimits | None = None)
+```
+
+Uses default `RiskLimits()` when `None`. Tracks daily order count and turnover internally.
+
+### Public Methods
+
+#### `check_order(order: Order, portfolio: PortfolioState) -> RiskCheckResult`
+
+Run all pre-trade risk checks **in sequence**:
+
+1. **Blocked symbol** — Is symbol on the block list?
+2. **Order value** — Estimated value < `max_order_value`?
+3. **Position concentration** — Would the resulting position exceed `max_position_pct` of equity?
+4. **Daily order count** — Below `max_daily_orders`?
+5. **Daily turnover** — Cumulative turnover + this order < `max_daily_turnover`?
+6. **Open positions** — (BUY only) Would adding a new symbol exceed `max_open_positions`?
+
+If **passed**: increments daily counters before returning.
+If **failed**: returns all failure reasons without incrementing counters.
+
+#### `add_blocked_symbol(symbol: str) -> None`
+
+Add a symbol to the block list (e.g., trading suspension).
+
+#### `remove_blocked_symbol(symbol: str) -> None`
+
+Remove a symbol from the block list.
+
+#### `reset_daily_counters() -> None`
+
+Reset `_daily_order_count` and `_daily_turnover` — call at start of each trading day.
+
+#### `get_risk_report() -> dict[str, Any]`
+
+Snapshot of current risk state: `daily_order_count`, `daily_turnover`, `blocked_symbols`,
+plus all `RiskLimits` fields.
+
+### Order Value Estimation
+
+`_estimate_order_value(order, portfolio)` computes the monetary value used by risk checks:
+
+- **Limit order:** `quantity × limit_price`.
+- **Market order:** `quantity × current_price` (looked up from portfolio positions).
+- **Unknown symbol:** returns `0.0` (conservative).
+
+---
+
+## PaperBroker
+
+**Module:** `light.execution.paper_broker`
+
+Simulated broker implementing `BrokerInterfaceProtocol`. All orders fill immediately at the
+specified price — designed for testing and paper trading without a live broker connection.
+
+### Constructor
+
+```python
+PaperBroker()
+```
+
+Initializes in disconnected state with empty order and position dictionaries.
+
+### Public Methods
+
+#### `connect(credentials: dict[str, str]) -> bool`
+
+Simulated authentication. Sets `_connected = True` and returns `True`.
+
+#### `place_order(order: BrokerOrder) -> BrokerOrder`
+
+Submit and immediately fill an order.
+
+- Assigns a UUID as `broker_order_id`.
+- Sets `status = FILLED`, `filled_quantity = order.quantity`,
+  `avg_fill_price = order.limit_price` (or `100.0` if no limit price).
+- Updates internal paper positions via `_update_position()`.
+- **Raises:** `BrokerConnectionError` if not connected.
+
+#### `cancel_order(broker_order_id: str) -> BrokerOrder`
+
+Cancel an order. Returns the order with `status = CANCELLED`, or an empty `BrokerOrder` if
+the ID is not found.
+
+#### `get_positions() -> list[BrokerPosition]`
+
+All open paper positions. Raises `BrokerConnectionError` if not connected.
+
+#### `get_order_status(broker_order_id: str) -> BrokerOrder`
+
+Status of a specific order. Returns an empty `BrokerOrder` (with `broker_order_id` set) if
+not found.
+
+#### `get_quote(symbol: str, exchange: str) -> dict[str, Any]`
+
+Returns a mock quote: `{"symbol", "exchange", "last": 100.0, "bid": 99.9, "ask": 100.1}`.
+
+#### `subscribe_quotes(symbols: list[str], callback: Any) -> None`
+
+No-op (simulated).
+
+#### `disconnect() -> None`
+
+Sets `_connected = False` and clears orders.
+
+### Internal Position Tracking
+
+`_update_position(order)` maintains paper positions keyed by `"SYMBOL:EXCHANGE"`.
+
+- **BUY:** adds `filled_quantity` to existing position (or creates new).
+- **SELL:** subtracts `filled_quantity`; removes position if quantity reaches zero.
+
+---
+
+## BreezeAdapter
+
+**Module:** `light.execution.breeze_adapter`
+
+Concrete `BrokerInterfaceProtocol` implementation for **ICICI Direct Breeze**. Wraps
+`breeze-connect` behind the clean protocol so no broker-specific code leaks into
+strategy or backtest layers.
+
+### RateLimiter
+
+Sliding-window rate limiter for broker API calls (default: 5 req/s).
+
+```python
+RateLimiter(max_per_second: int = 5)
+```
+
+| Method            | Description                                              |
+|-------------------|----------------------------------------------------------|
+| `acquire()`       | Block until a request slot is available (sliding window). |
+| `current_count`   | *(property)* Requests in the current 1-second window.     |
+
+### AuditLogger
+
+Logs every broker API interaction for compliance and debugging.
+
+```python
+AuditLogger(log_dir: Path | str = "logs/audit")
+```
+
+| Method | Description |
+|--------|-------------|
+| `log_request(endpoint, method, payload)` | Record an outgoing request (ISO 8601 timestamp). |
+| `log_response(endpoint, status_code, payload, latency_ms)` | Record a response with latency. |
+| `entries` *(property)* | Read-only list of all log entries. |
+| `flush_to_file() -> Path` | Write entries to a daily JSONL file (`breeze-YYYY-MM-DD.jsonl`), clear memory. |
+
+### Constructor
+
+```python
+BreezeAdapter(
+    rate_limiter: RateLimiter | None = None,
+    audit_logger: AuditLogger | None = None,
+    breeze_client: Any = None,       # inject mock for testing
+)
+```
+
+### Public Methods
+
+#### `connect(credentials: dict[str, str]) -> bool`
+
+Authenticate with ICICI Breeze.
+
+**Required credentials:** `api_key`, `session_token`. Optional: `api_secret`.
+
+Lazy-imports `breeze_connect` on first call. Raises `BrokerConnectionError` on failure.
+
+#### `place_order(order: BrokerOrder) -> BrokerOrder`
+
+Submit an order to Breeze.
+
+1. Acquire rate-limiter slot.
+2. Convert order via `_order_to_breeze_params()`.
+3. Call `client.place_order(**params)`.
+4. On success: set `broker_order_id`, `status = PLACED`.
+5. On failure: set `status = REJECTED`, raise `OrderRejectedError`.
+
+All requests/responses are recorded by the audit logger.
+
+#### `cancel_order(broker_order_id: str) -> BrokerOrder`
+
+Cancel an open order. Returns order with `status = CANCELLED`.
+
+#### `get_positions() -> list[BrokerPosition]`
+
+Query all open positions. Maps Breeze exchange/product codes to Light enums.
+
+#### `get_order_status(broker_order_id: str) -> BrokerOrder`
+
+Get current order status. Breeze status string mapping:
+
+| Breeze Status | Light `OrderStatus` |
+|---------------|---------------------|
+| `"Ordered"`   | `PLACED`            |
+| `"Executed"`  | `FILLED`            |
+| `"Cancelled"` | `CANCELLED`         |
+| `"Rejected"`  | `REJECTED`          |
+
+Also populates `filled_quantity` and `avg_fill_price`.
+
+#### `get_quote(symbol: str, exchange: str) -> dict[str, Any]`
+
+Latest quote from Breeze (`client.get_quotes()`).
+
+#### `subscribe_quotes(symbols: list[str], callback: Any) -> None`
+
+Subscribe to live quotes via WebSocket. Stores callback in `_subscriptions` by symbol;
+the underlying `breeze-connect` library manages the socket.
+
+#### `disconnect() -> None`
+
+Clears subscriptions, sets `_connected = False`, flushes audit logs to disk.
+
+#### `is_connected` *(property)*
+
+Returns connection status.
+
+### Breeze Parameter Mapping (`_order_to_breeze_params`)
+
+| Light Enum      | Breeze Value       |
+|-----------------|--------------------|
+| `BUY`           | `"buy"`            |
+| `SELL`          | `"sell"`           |
+| `MARKET`        | `"market"`         |
+| `LIMIT`         | `"limit"`          |
+| `SL`            | `"stoploss"`       |
+| `SL_M`          | `"stoploss_market"`|
+| `CNC`           | `"cash"`           |
+| `MIS`           | `"margin"`         |
+| `NRML`          | `"futures"`        |
+
+---
+
+## LiveTradingSession & Live Ops
+
+**Module:** `light.execution.live_ops`
+
+Orchestrates a live trading session with all safety layers: kill switch, stale-quote
+detection, GTT stop-losses, fill calibration, periodic reconciliation, and a paper-to-live
+readiness gate.
+
+### Enums
+
+#### `GateCheckStatus`
+
+`PASS` | `FAIL` | `WARN`
+
+#### `LiveSessionState`
+
+```
+IDLE ──start()──▸ RUNNING ◂──resume()── PAUSED
+                     │                     ▲
+                     │    pause()          │
+                     ▼                     │
+                   PAUSED ──halt()──▸ HALTED ──▸ KILLED
+```
+
+### Data Classes
+
+#### `GateCheckResult`
+
+| Field    | Type              | Description          |
+|----------|-------------------|----------------------|
+| `name`   | `str`             | Check identifier     |
+| `status` | `GateCheckStatus` | PASS / FAIL / WARN   |
+| `detail` | `str`             | Human-readable note  |
+
+#### `GateReport`
+
+| Field          | Type                        | Description                |
+|----------------|-----------------------------|----------------------------|
+| `checks`       | `tuple[GateCheckResult, …]` | All check results          |
+| `timestamp`    | `datetime`                  | When report was generated  |
+| `overall_pass` | `bool`                      | `True` only if ALL pass    |
+
+#### `GTTOrder`
+
+Broker-side Good-Till-Triggered stop-loss order for disaster recovery.
+
+| Field            | Type             | Description                         |
+|------------------|------------------|-------------------------------------|
+| `gtt_id`         | `str`            | Unique ID (e.g., `"GTT-000001"`)   |
+| `symbol`         | `str`            | Asset symbol                        |
+| `exchange`       | `Exchange`       | NSE / BSE / etc.                    |
+| `trigger_price`  | `float`          | Price level to trigger sell         |
+| `sell_quantity`   | `int`            | Quantity to sell                    |
+| `order_type`     | `OrderType`      | MARKET or LIMIT (default MARKET)    |
+| `limit_price`    | `float \| None`  | Limit price if LIMIT order          |
+| `status`         | `str`            | `"ACTIVE"` by default              |
+| `created_at`     | `datetime`       | Creation timestamp                  |
+
+#### `QuoteSnapshot`
+
+| Field           | Type               | Description                            |
+|-----------------|--------------------|----------------------------------------|
+| `symbol`        | `str`              | Asset symbol                           |
+| `price`         | `float`            | Last quote price                       |
+| `timestamp`     | `float`            | `time.monotonic()` when received       |
+| `exchange_time` | `datetime \| None` | Exchange timestamp if available        |
+
+#### `FillCalibrationEntry`
+
+| Field               | Type       | Description                              |
+|---------------------|------------|------------------------------------------|
+| `symbol`            | `str`      | Asset                                    |
+| `side`              | `Side`     | BUY / SELL                               |
+| `expected_price`    | `float`    | Model/backtest expected price            |
+| `actual_price`      | `float`    | Actual fill price                        |
+| `slippage_bps`      | `float`    | `abs(actual - expected) / expected × 10 000` |
+| `expected_cost`     | `float`    | Modeled transaction cost                 |
+| `actual_cost`       | `float`    | Actual transaction cost                  |
+| `cost_deviation_pct`| `float`    | `abs(actual - expected) / expected × 100`|
+| `timestamp`         | `datetime` | When fill was recorded                   |
+
+#### `ReconciliationResult`
+
+| Field           | Type         | Description                              |
+|-----------------|--------------|------------------------------------------|
+| `timestamp`     | `datetime`   | When reconciliation ran                  |
+| `discrepancies` | `list[str]`  | Mismatch messages (empty = clean)        |
+| `clean`         | `bool`       | `len(discrepancies) == 0`                |
+| `duration_ms`   | `float`      | Execution time                           |
+
+---
+
+### StaleQuoteDetector
+
+Prevents trading on stale or unreliable market data.
+
+```python
+StaleQuoteDetector(max_age_seconds: float = 60.0)
+```
+
+Raises `ValueError` if `max_age_seconds ≤ 0`.
+
+| Method                         | Description                                           |
+|--------------------------------|-------------------------------------------------------|
+| `update(symbol, price)`        | Record a fresh quote.                                 |
+| `is_stale(symbol) -> bool`     | `True` if quote missing or older than threshold.      |
+| `stale_symbols() -> list[str]` | All symbols with stale/missing quotes.                |
+| `get_quote(symbol)`            | Latest `QuoteSnapshot` regardless of staleness.       |
+| `clear()`                      | Remove all stored quotes.                             |
+
+---
+
+### GTTManager
+
+Manages broker-side GTT stop-loss orders with disk persistence for crash recovery.
+
+```python
+GTTManager(
+    broker: BrokerInterfaceProtocol,
+    state_dir: Path | None = None,   # default: "data/gtt"
+)
+```
+
+#### `create_stop_loss(symbol, trigger_price, quantity, *, exchange=Exchange.NSE, limit_price=None) -> GTTOrder`
+
+1. Generates sequential GTT ID (`GTT-000001`, `GTT-000002`, …).
+2. Constructs a `BrokerOrder` as `SL_M` (stop-market) or `SL` (stop-limit).
+3. Places via `broker.place_order()`.
+4. Persists state to `{state_dir}/gtt_state.json`.
+5. **Raises:** `BrokerError` on placement failure.
+
+#### `cancel(gtt_id: str) -> None`
+
+Cancel a GTT order on the broker and remove from local state.
+Raises `ExecutionError` if `gtt_id` not found.
+
+#### `get_active() -> list[GTTOrder]`
+
+All active GTT orders.
+
+#### `get_by_symbol(symbol: str) -> list[GTTOrder]`
+
+GTT orders for a specific symbol.
+
+**Persistence format** (`gtt_state.json`):
+
+```json
+[
+  {
+    "gtt_id": "GTT-000001",
+    "symbol": "RELIANCE",
+    "exchange": "NSE",
+    "trigger_price": 2500.0,
+    "sell_quantity": 100,
+    "status": "ACTIVE"
+  }
+]
+```
+
+---
+
+### FillCalibrator
+
+Compares actual live fills against backtest/paper expectations to track slippage and cost
+deviations.
+
+```python
+FillCalibrator()
+```
+
+#### `record(symbol, side, expected_price, actual_price, expected_cost, actual_cost) -> FillCalibrationEntry`
+
+Record one fill comparison. Computes slippage (bps) and cost deviation (%).
+
+#### `entries` *(property)*
+
+All recorded `FillCalibrationEntry` objects.
+
+#### `avg_slippage_bps() -> float`
+
+Average slippage across all fills (returns `0` if no entries).
+
+#### `avg_cost_deviation_pct() -> float`
+
+Average cost deviation percentage (returns `0` if no entries).
+
+#### `within_tolerance(*, max_slippage_bps=50.0, max_cost_dev_pct=30.0) -> bool`
+
+`True` if average slippage ≤ 50 bps **and** average cost deviation ≤ 30% (or no entries).
+
+---
+
+### PaperToLiveGate
+
+Seven-point readiness checklist that must pass before transitioning from paper to live
+trading.
+
+```python
+PaperToLiveGate(
+    min_paper_days: int = 30,
+    min_sharpe: float = 0.0,
+    max_drawdown: float = 0.25,
+    min_capital: float = 500_000.0,  # ₹5 lakh
+)
+```
+
+#### `evaluate(*, capital, paper_days, paper_sharpe, paper_max_dd, walk_forward_passed, kill_switch_tested, reconciliation_clean_days) -> GateReport`
+
+| # | Check                    | Condition                              |
+|---|--------------------------|----------------------------------------|
+| 1 | Minimum capital          | `capital ≥ min_capital`                |
+| 2 | Paper trading days       | `paper_days ≥ min_paper_days`          |
+| 3 | Sharpe ratio             | `paper_sharpe ≥ min_sharpe`            |
+| 4 | Max drawdown             | `paper_max_dd ≤ max_drawdown`          |
+| 5 | Walk-forward validation  | `walk_forward_passed == True`          |
+| 6 | Kill switch tested       | `kill_switch_tested == True`           |
+| 7 | Reconciliation history   | `reconciliation_clean_days ≥ min_paper_days` |
+
+`overall_pass` is `True` **only** when all seven checks pass (AND logic).
+
+---
+
+### LiveTradingSession
+
+Single coordinator for the execution engine and all safety layers.
+
+```python
+LiveTradingSession(
+    execution_engine: ExecutionEngine,
+    kill_switch: KillSwitch,
+    gtt_manager: GTTManager,
+    stale_detector: StaleQuoteDetector,
+    fill_calibrator: FillCalibrator,
+    alert_dispatcher: AlertDispatcher | None = None,
+    recon_interval_minutes: float = 30.0,
+    state_dir: Path | None = None,   # default: "data/live"
+)
+```
+
+**Properties:** `state` (`LiveSessionState`), `recon_history` (read-only list),
+`consecutive_losses`.
+
+#### Lifecycle
+
+| Method               | Behaviour                                                                 |
+|----------------------|---------------------------------------------------------------------------|
+| `start()`            | Transition to RUNNING. Raises `ExecutionError` if kill switch is active.  |
+| `pause(reason="")`   | Transition to PAUSED; no new orders, existing positions held.             |
+| `resume()`           | PAUSED → RUNNING. Raises `ExecutionError` if wrong state or kill switch active. |
+| `halt(reason)`       | Trigger kill switch → HALTED → KILLED (terminal). Nuclear option.         |
+
+#### Pre-Trade Safety
+
+#### `pre_trade_check(symbols: list[str]) -> bool`
+
+1. Kill switch active? → `False`.
+2. Session not RUNNING? → `False`.
+3. Any stale quotes for the given symbols? → pause session, dispatch alert, `False`.
+
+Returns `True` only if all checks pass.
+
+#### Reconciliation
+
+| Method                  | Description                                                     |
+|-------------------------|-----------------------------------------------------------------|
+| `maybe_reconcile()`     | Run reconciliation if `recon_interval_minutes` has elapsed.     |
+| `force_reconcile()`     | Immediate reconciliation; appends `ReconciliationResult` to history, dispatches alert on mismatch. |
+
+#### Circuit Breaker
+
+#### `record_trade_result(pnl: float) -> None`
+
+- `pnl < 0` → increment `_consecutive_losses`; if ≥ 3 → auto-pause.
+- `pnl ≥ 0` → reset counter to 0.
+
+#### State Persistence
+
+| Method          | Description                                                         |
+|-----------------|---------------------------------------------------------------------|
+| `save_state()`  | Write session state to `{state_dir}/session_state.json`. Returns `Path`. |
+| `load_state()`  | Restore from disk. Returns `True` on success, `False` on failure.    |
+
+**Persisted fields:** `state`, `session_start`, `consecutive_losses`, `recon_count`,
+`saved_at`. Reconciliation history is **not** persisted (in-memory only).

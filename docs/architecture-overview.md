@@ -1,0 +1,171 @@
+# Architecture Overview
+
+Light is a quantitative research and deployment platform for Indian equity markets (NSE/BSE), targeting the ICICI Breeze API for live execution.
+
+## Design Principles
+
+1. **Mode-Agnostic Strategies** — The same `on_data()` method runs identically in backtest, paper trading, and live trading. No mode-specific code in strategy logic.
+2. **No Lookahead by Construction** — Orders placed on bar N fill at bar N+1's open. The engine enforces this; strategies cannot circumvent it.
+3. **Accounting Identity** — `cash + Σ(position × price) = equity` is asserted every bar in backtest and every reconciliation cycle in live.
+4. **Protocol-Based Boundaries** — All module interactions happen through `typing.Protocol` interfaces defined in `light.core.protocols`. Modules depend on protocols, not implementations.
+5. **Zero-Ops Data Stack** — Parquet files + in-process DuckDB. No database servers to manage.
+
+## System Layers
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│  Layer 6: Observability                                     │
+│  MetricsCollector · StructuredLogger · HealthChecker        │
+├─────────────────────────────────────────────────────────────┤
+│  Layer 5: Portfolio Management                              │
+│  MultiStrategyPortfolio · HealthScorer · ExposureMonitor    │
+│  VolatilityTargeter                                         │
+├─────────────────────────────────────────────────────────────┤
+│  Layer 4: Dashboards                                        │
+│  ResearchDashboard · ExecutionDashboard                     │
+├─────────────────────────────────────────────────────────────┤
+│  Layer 3: Execution                                         │
+│  ExecutionEngine · OrderManager · PositionTracker           │
+│  RiskGateway · PaperBroker · BreezeAdapter · LiveOps        │
+├─────────────────────────────────────────────────────────────┤
+│  Layer 2: Research Engine                                   │
+│  BacktestEngine · WalkForward · HypothesisRegistry          │
+│  StrategyRegistry · FeatureStore · PostmortemRegistry       │
+├─────────────────────────────────────────────────────────────┤
+│  Layer 1: Data Foundation                                   │
+│  DataStore · DataIngester · SymbolMaster · UniverseManager  │
+│  CostEngine                                                 │
+├─────────────────────────────────────────────────────────────┤
+│  Layer 0: Core                                              │
+│  Types · Protocols · Config · Errors · Constants            │
+└─────────────────────────────────────────────────────────────┘
+```
+
+## Data Flow
+
+### Backtest Mode
+
+```
+NSE Bhavcopy → DataIngester → Parquet files → DataStore
+                                                  ↓
+Strategy.on_data() ← BacktestEngine (daily loop)
+      ↓ signals
+CostEngine → Portfolio Accounting → Metrics
+```
+
+### Paper Trading Mode
+
+```
+DataStore (historical) → Strategy.on_data()
+      ↓ signals
+RiskGateway → OrderManager → PaperBroker (simulated fills)
+      ↓                           ↓
+PositionTracker ← ───────────────┘
+      ↓
+AlertDispatcher → Telegram
+```
+
+### Live Trading Mode
+
+```
+Breeze WebSocket → Strategy.on_data()
+      ↓ signals
+RiskGateway → KillSwitch check → OrderManager → BreezeAdapter
+      ↓                                              ↓
+PositionTracker ← ──────── Reconciliation ──────────┘
+      ↓
+ExposureMonitor → AlertDispatcher → Telegram
+```
+
+## Key Modules (33 Total)
+
+| ID | Module | Layer | Purpose |
+|----|--------|-------|---------|
+| M-01 | Data Ingestion | 1 | NSE bhavcopy download → Parquet |
+| M-02 | Symbol Master | 1 | ISIN-based identity, corporate actions |
+| M-03 | Universe Manager | 1 | Point-in-time index membership |
+| M-04 | Cost Engine | 1 | Full Indian cost stack (STT, GST, stamp duty) |
+| M-05 | Backtest Engine | 2 | Event-driven daily simulation |
+| M-06 | Walk-Forward | 2 | Anchored expanding window validation |
+| M-07 | Hypothesis Registry | 2 | Research hypothesis lifecycle |
+| M-08 | Research Dashboard | 4 | Equity curves, rolling Sharpe |
+| M-09 | Breeze Adapter | 3 | ICICI Breeze API wrapper |
+| M-10 | Order Manager | 3 | Order state machine + audit log |
+| M-11 | Position Tracker | 3 | Weighted-avg cost, reconciliation |
+| M-12 | Kill Switch | 3 | Emergency position flatten |
+| M-13 | Risk Gateway | 3 | Pre-trade exposure/drawdown checks |
+| M-14 | Telegram Alerting | 3 | Alert dispatch to Telegram |
+| M-15 | Execution Engine | 3 | Signal → risk → order → fill pipeline |
+| M-16 | Live Trading Ops | 3 | GTT, stale quotes, fill calibration |
+| M-17 | Execution Dashboard | 4 | Positions, PnL, risk summary |
+| M-18 | Strategy Registry | 2 | Strategy versioning + metadata |
+| M-19 | Postmortem | 2 | Trade analysis framework |
+| M-20 | Multi-Strategy | 5 | Parallel strategy orchestration |
+| M-21 | Exposure Monitor | 5 | Gross/net/sector exposure tracking |
+| M-22 | Volatility Targeting | 5 | Realized vol position scaling |
+| M-23 | Feature Store | 2 | Versioned Parquet feature caching |
+| M-24 | Health Scoring | 5 | Composite 0–100 system health |
+| M-25 | Observability | 6 | Metrics, structured logging, health checks |
+
+## Indian Market Cost Model
+
+A critical domain-specific feature. The cost engine implements the complete regulatory cost stack:
+
+| Component | Rule |
+|-----------|------|
+| **STT** | Rate varies by instrument type AND trade side |
+| **GST (18%)** | Applied to (brokerage + exchange fees), NOT trade value |
+| **Stamp Duty** | Buy-side only |
+| **SEBI Fee** | 0.0001% on all trades |
+| **Exchange Fee** | Varies by instrument type |
+| **Brokerage** | Configurable per instrument |
+
+## Technology Stack
+
+| Component | Choice | Rationale |
+|-----------|--------|-----------|
+| Language | Python 3.11+ | Type hints, pattern matching |
+| Data Format | Apache Parquet | Columnar, compressed, fast reads |
+| Query Engine | DuckDB (in-process) | Zero-ops, SQL on Parquet |
+| Broker API | ICICI Breeze | Indian market access |
+| Type Checking | mypy (strict) | Catch bugs at compile time |
+| Linting | ruff | Fast, comprehensive |
+| Testing | pytest + hypothesis | Property-based testing |
+| CI | GitHub Actions | Automated on every push |
+| Alerts | Telegram Bot API | Real-time notifications |
+
+## Directory Structure
+
+```
+Light/
+├── src/light/
+│   ├── core/          # Types, protocols, config, errors, constants
+│   ├── data/          # DataStore, ingester, symbol master, universe
+│   ├── costs/         # CostEngine (Indian market costs)
+│   ├── backtest/      # BacktestEngine, walk-forward validation
+│   ├── research/      # Hypothesis, strategy, feature store, postmortem
+│   ├── execution/     # Engine, orders, positions, broker adapters
+│   ├── portfolio/     # Multi-strategy, exposure, vol targeting, health
+│   ├── safety/        # Kill switch, circuit breaker
+│   ├── alerts/        # Telegram client + dispatcher
+│   ├── dashboard/     # Research + execution dashboards
+│   ├── observability/ # Metrics, logging, health checks
+│   └── strategies/    # User strategy implementations
+├── tests/
+│   ├── unit/          # 590+ unit tests
+│   └── acceptance/    # Gate 2 & Gate 3 invariant tests
+├── config/            # TOML configuration files
+├── specs/             # 29 module specifications
+└── docs/              # This documentation
+```
+
+## Further Reading
+
+- [API Reference](api-reference.md) — Core types, protocols, and shared interfaces
+- [Data Layer](modules/data-layer.md) — DataStore, ingester, symbol master, costs
+- [Backtest & Research](modules/backtest-research.md) — Backtest engine, walk-forward, registries
+- [Execution](modules/execution.md) — Order management, broker adapters, live ops
+- [Portfolio & Safety](modules/portfolio-safety-observability.md) — Multi-strategy, risk, observability
+- [Configuration](configuration.md) — All config parameters explained
+- [Testing Guide](testing.md) — How to run and write tests
+- [Getting Started](getting-started.md) — Setup and first backtest tutorial

@@ -1,0 +1,202 @@
+# Testing Guide
+
+## Overview
+
+Light has a comprehensive test suite with **596+ tests** across 33 test modules. Tests are organized into three categories: unit tests, acceptance tests, and integration tests.
+
+## Running Tests
+
+### Quick Commands
+
+```bash
+# Full lint + type check + test pipeline
+uv run ruff check src/ tests/ && uv run mypy src/ && uv run pytest tests/ -v --tb=short
+
+# Just unit tests (fastest)
+uv run pytest tests/unit/ -v --tb=short
+
+# Just acceptance tests (Gate 2 + Gate 3)
+uv run pytest tests/acceptance/ -v --tb=short
+
+# Specific module
+uv run pytest tests/unit/test_cost_engine.py -v
+
+# With coverage
+uv run pytest tests/ --cov=src/light --cov-report=html
+```
+
+### Test Markers
+
+```bash
+# Skip slow tests
+uv run pytest -m "not slow" tests/
+
+# Only acceptance tests
+uv run pytest -m "acceptance" tests/
+
+# Only integration tests (requires external services)
+uv run pytest -m "integration" tests/
+```
+
+## Test Organization
+
+### Unit Tests (`tests/unit/`)
+
+Each module has a corresponding test file. Tests use **fake implementations** (not `unittest.mock`) for all dependencies.
+
+| Test File | Module Under Test | Tests | Key Validations |
+|-----------|-------------------|:-----:|-----------------|
+| `test_core_types.py` | `light.core.types` | 27 | Dataclass construction, enum values, field defaults |
+| `test_config.py` | `light.core.config` | 9 | TOML loading, defaults, overrides |
+| `test_constants.py` | `light.core.constants` | 9 | Market hours, holidays, timezone |
+| `test_errors.py` | `light.core.errors` | 5 | Exception hierarchy |
+| `test_cost_engine.py` | `light.costs.engine` | 17 | 5 hand-calculated trade validations, STT side rules, GST on fees only |
+| `test_data_ingestion.py` | `light.data.ingester` | 30 | Bhavcopy parsing, QC checks, dedup |
+| `test_symbol_master.py` | `light.data.symbol_master` | 17 | ISIN lookup, corporate actions, historical names |
+| `test_universe_manager.py` | `light.data.universe_manager` | 19 | Point-in-time membership, change log replay |
+| `test_backtest_engine.py` | `light.backtest.engine` | 21 | No-lookahead, accounting identity, cost integration |
+| `test_walk_forward.py` | `light.backtest.walk_forward` | 13 | Expanding windows, bootstrap CIs |
+| `test_hypothesis_registry.py` | `light.research.registry` | 16 | Hypothesis lifecycle, persistence |
+| `test_strategy_registry.py` | `light.research.strategy_registry` | 12 | Strategy versioning, metadata |
+| `test_feature_store.py` | `light.research.feature_store` | 15 | Versioned caching, Parquet I/O |
+| `test_postmortem.py` | `light.research.postmortem` | 16 | Trade analysis, metrics |
+| `test_dashboard_research.py` | `light.dashboard.research` | 12 | Rolling Sharpe, equity curves, monthly grid |
+| `test_execution_engine.py` | `light.execution.engine` | 26 | Signal→fill pipeline, copy.copy fix |
+| `test_order_manager.py` | `light.execution.order_manager` | 30 | State machine, idempotency, audit log |
+| `test_position_tracker.py` | `light.execution.position_tracker` | 30 | Weighted-avg cost, reconciliation |
+| `test_risk_gateway.py` | `light.execution.risk_gateway` | 28 | Pre-trade checks, block list |
+| `test_breeze_adapter.py` | `light.execution.breeze_adapter` | 19 | Rate limiter, audit logger |
+| `test_paper_trading.py` (unit) | `light.execution.paper_broker` | 9 | Simulated fills |
+| `test_live_ops.py` | `light.execution.live_ops` | 49 | GTT, stale quotes, fill calibration, paper-to-live gate |
+| `test_multi_strategy.py` | `light.portfolio.multi_strategy` | 23 | Capital allocation, per-strategy accounting |
+| `test_health_scoring.py` | `light.portfolio.health_scoring` | 17 | Composite scoring, float precision |
+| `test_exposure_monitor.py` | `light.portfolio.exposure_monitor` | 19 | Gross/net/sector tracking |
+| `test_volatility_targeting.py` | `light.portfolio.volatility_targeting` | 20 | Realized vol scaling |
+| `test_kill_switch.py` | `light.safety.kill_switch` | 21 | Emergency flatten, circuit breaker |
+| `test_telegram_alerts.py` | `light.alerts.telegram` | 19 | Alert dispatch, formatting |
+| `test_dashboard_execution.py` | `light.dashboard.execution` | 12 | Positions, PnL, risk summary |
+| `test_observability.py` | `light.observability.metrics` | 29 | Counters, gauges, histograms, structured logging |
+
+### Acceptance Tests (`tests/acceptance/`)
+
+End-to-end invariant tests that validate system correctness at integration boundaries.
+
+#### Gate 2 — `test_first_backtest.py` (7 tests)
+
+Validates backtest engine invariants:
+- **No lookahead bias** — Orders cannot see future prices
+- **Accounting identity** — `cash + positions = equity` every bar
+- **Anti-fraud** — Cannot buy more than affordable
+- **Cost integration** — Costs reduce PnL correctly
+- **Momentum sanity** — Known signal produces expected trades
+
+#### Gate 3 — `test_paper_trading.py` (9 tests)
+
+Validates paper trading pipeline end-to-end:
+- ExecutionEngine + PaperBroker + OrderManager + PositionTracker + RiskGateway
+- Signal → risk check → order → simulated fill → position update → alert
+- Order state machine transitions (CREATED → SUBMITTED → FILLED)
+- Position reconciliation after trades
+
+## Writing New Tests
+
+### Conventions
+
+1. **No `unittest.mock`** — Use fake implementations (e.g., `FakeDataStore`, `FakeBroker`)
+2. **`from __future__ import annotations`** — Always include at top
+3. **`TYPE_CHECKING` imports** — Use for circular dependency avoidance
+4. **`pytest.approx`** — For floating-point comparisons
+5. **Descriptive test names** — `test_buy_order_applies_stt_on_both_sides`
+
+### Test Template
+
+```python
+from __future__ import annotations
+
+from datetime import date
+from typing import TYPE_CHECKING
+
+import pytest
+
+if TYPE_CHECKING:
+    pass
+
+
+class FakeDataStore:
+    """Minimal fake implementing DataStoreProtocol."""
+
+    def get_ohlcv(
+        self,
+        symbols: list[str],
+        start_date: date,
+        end_date: date,
+        adjusted: bool = True,
+    ) -> pd.DataFrame:
+        # Return predetermined test data
+        ...
+
+
+class TestMyModule:
+    def test_basic_functionality(self) -> None:
+        store = FakeDataStore()
+        # ... test logic ...
+        assert result == expected
+
+    def test_edge_case(self) -> None:
+        # ... edge case ...
+        with pytest.raises(SomeError):
+            module.do_thing(invalid_input)
+```
+
+### Property-Based Testing (Hypothesis)
+
+Some tests use `hypothesis` for generative testing:
+
+```python
+from hypothesis import given, strategies as st
+
+@given(price=st.floats(min_value=0.01, max_value=100000))
+def test_cost_always_positive(price: float) -> None:
+    trade = make_trade(price=price)
+    costs = engine.compute_costs(trade)
+    assert costs.total >= 0
+```
+
+## CI Pipeline
+
+The GitHub Actions CI runs on every push to `main` and every pull request:
+
+```yaml
+steps:
+  - Checkout code
+  - Setup uv + Python 3.11
+  - uv sync --extra dev
+  - ruff check src/ tests/
+  - mypy src/
+  - pytest tests/unit/ -v --tb=short
+  - pytest tests/integration/ (if directory exists)
+```
+
+All steps must pass. Integration tests are conditionally skipped if `tests/integration/` is empty.
+
+## Debugging Test Failures
+
+### Common Issues
+
+1. **Float precision** — Use `pytest.approx(expected, rel=1e-6)` instead of `==`
+2. **Date vs Timestamp** — Ensure Parquet dates are `datetime.date`, not `pd.Timestamp`
+3. **Import errors** — Check `TYPE_CHECKING` guards for circular imports
+4. **Enum narrowing** — After `assert status == X`, mypy may flag subsequent comparisons; use `# type: ignore[comparison-overlap]`
+
+### Running with Verbose Output
+
+```bash
+# Full traceback
+uv run pytest tests/unit/test_backtest_engine.py -v --tb=long
+
+# Stop on first failure
+uv run pytest tests/unit/ -x --tb=short
+
+# Print stdout
+uv run pytest tests/unit/ -s
+```

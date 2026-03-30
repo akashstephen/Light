@@ -23,17 +23,20 @@ from light.core.types import BrokerOrder, OrderStatus
 _VALID_TRANSITIONS: dict[OrderStatus, frozenset[OrderStatus]] = {
     OrderStatus.CREATED: frozenset({OrderStatus.SUBMITTED, OrderStatus.CANCELLED}),
     OrderStatus.SUBMITTED: frozenset({OrderStatus.PLACED, OrderStatus.REJECTED}),
-    OrderStatus.PLACED: frozenset(
-        {OrderStatus.PARTIALLY_FILLED, OrderStatus.FILLED, OrderStatus.CANCELLED}
-    ),
-    OrderStatus.PARTIALLY_FILLED: frozenset(
-        {OrderStatus.PARTIALLY_FILLED, OrderStatus.FILLED, OrderStatus.CANCELLED}
-    ),
+    OrderStatus.PLACED: frozenset({
+        OrderStatus.PARTIALLY_FILLED, OrderStatus.FILLED,
+        OrderStatus.CANCELLED, OrderStatus.EXPIRED,
+    }),
+    OrderStatus.PARTIALLY_FILLED: frozenset({
+        OrderStatus.PARTIALLY_FILLED, OrderStatus.FILLED,
+        OrderStatus.CANCELLED, OrderStatus.EXPIRED,
+    }),
 }
 
-_TERMINAL_STATES: frozenset[OrderStatus] = frozenset(
-    {OrderStatus.FILLED, OrderStatus.REJECTED, OrderStatus.CANCELLED}
-)
+_TERMINAL_STATES: frozenset[OrderStatus] = frozenset({
+    OrderStatus.FILLED, OrderStatus.REJECTED, OrderStatus.CANCELLED,
+    OrderStatus.EXPIRED, OrderStatus.ERROR,
+})
 
 
 # ── Audit Log Entry ─────────────────────────────────────────────────────────

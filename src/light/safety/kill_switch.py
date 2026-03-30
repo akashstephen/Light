@@ -42,14 +42,17 @@ class KillSwitch:
         self,
         broker: BrokerInterfaceProtocol,
         state_dir: Path | None = None,
-        override_secret: str = "light-emergency-override",
+        override_secret: str | None = None,
+        order_manager: Any | None = None,
     ) -> None:
+        if override_secret is None:
+            raise ValueError("override_secret must be explicitly provided")
         self.broker = broker
         self.state_dir = state_dir or Path("data")
         self.state_file = self.state_dir / "kill_switch_state.json"
         self.override_secret = override_secret
         self.logger = logging.getLogger("light.kill_switch")
-        self.open_order_ids: list[str] = []
+        self._order_manager = order_manager
 
     def trigger(self, reason: str, initiated_by: str = "system") -> KillSwitchResult:
         """Activate kill switch: cancel all orders, close all positions.
@@ -65,7 +68,7 @@ class KillSwitch:
         Returns KillSwitchResult with summary.
         """
         if self.is_active():
-            raise ExecutionError("Kill switch is already active")
+            self.logger.warning("Kill switch re-triggered (already active): %s", reason)
 
         now = datetime.now(UTC)
         errors: list[str] = []
@@ -73,7 +76,10 @@ class KillSwitch:
         positions_closed = 0
 
         # Cancel all tracked open orders
-        for order_id in self.open_order_ids:
+        open_ids: list[str] = []
+        if self._order_manager is not None:
+            open_ids = [o.order_id for o in self._order_manager.active_orders]
+        for order_id in open_ids:
             try:
                 self.broker.cancel_order(order_id)
                 orders_cancelled += 1
@@ -183,6 +189,9 @@ class KillSwitch:
             return {"active": False}
         try:
             data: dict[str, Any] = json.loads(self.state_file.read_text())
-        except (json.JSONDecodeError, OSError):
-            return {"active": False}
+        except (json.JSONDecodeError, OSError) as exc:
+            self.logger.critical(
+                "Kill switch state file corrupted — defaulting to ACTIVE: %s", exc,
+            )
+            return {"active": True}
         return data

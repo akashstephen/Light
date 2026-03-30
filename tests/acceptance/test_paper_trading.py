@@ -240,7 +240,7 @@ class TestPaperTradingPipeline:
         engine.process_signals(signals=signals, portfolio=port)
         assert len(broker.get_positions()) == 2
 
-        ks = KillSwitch(broker=broker, state_dir=tmp_path)
+        ks = KillSwitch(broker=broker, state_dir=tmp_path, override_secret="test-secret")
         result = ks.trigger(
             reason="test_emergency", initiated_by="test",
         )

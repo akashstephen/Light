@@ -92,8 +92,8 @@ def sample_cost_breakdown() -> CostBreakdown:
     return CostBreakdown(
         brokerage=75.0,
         stt=250.0,
-        exchange_txn_fee=8.63,
-        gst=15.05,
+        exchange_txn_fee=7.42,
+        gst=14.84,
         stamp_duty=37.5,
         sebi_fee=0.25,
     )

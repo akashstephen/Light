@@ -16,6 +16,8 @@ from light.core.types import (
     InstrumentType,
     Order,
     OrderStatus,
+    ProductType,
+    Side,
     Trade,
 )
 
@@ -26,6 +28,7 @@ if TYPE_CHECKING:
     from light.execution.order_manager import OrderManager
     from light.execution.position_tracker import PositionTracker
     from light.execution.risk_gateway import RiskGateway
+    from light.safety.circuit_breaker import CircuitBreaker
 
 logger = logging.getLogger("light.execution.engine")
 
@@ -63,6 +66,7 @@ class ExecutionEngine:
         order_manager: OrderManager,
         cost_engine: CostEngineProtocol,
         alert_dispatcher: AlertDispatcher | None = None,
+        circuit_breaker: CircuitBreaker | None = None,
     ) -> None:
         self._broker = broker
         self._risk_gateway = risk_gateway
@@ -70,6 +74,7 @@ class ExecutionEngine:
         self._order_manager = order_manager
         self._cost_engine = cost_engine
         self._alert_dispatcher = alert_dispatcher
+        self._circuit_breaker = circuit_breaker
         self._signals_processed: int = 0
         self._orders_filled: int = 0
         self._orders_rejected: int = 0
@@ -134,7 +139,22 @@ class ExecutionEngine:
         portfolio: PortfolioState,
     ) -> ExecutionReport:
         """Process one signal end-to-end."""
-        # 1. Risk check
+        # 1. Circuit breaker check
+        if (
+            self._circuit_breaker is not None
+            and signal.side == Side.BUY
+            and not self._circuit_breaker.can_open_new_position()
+        ):
+            self._orders_rejected += 1
+            reason = f"Circuit breaker at level {self._circuit_breaker.current_level}"
+            logger.warning("Order blocked by circuit breaker: %s", reason)
+            return ExecutionReport(
+                order=signal,
+                accepted=False,
+                rejection_reason=reason,
+            )
+
+        # 2. Risk check
         risk_result = self._risk_gateway.check_order(signal, portfolio)
         if not risk_result.passed:
             self._orders_rejected += 1
@@ -190,10 +210,11 @@ class ExecutionEngine:
         # 4. Update OrderManager with broker response
         self._sync_order_status(broker_order.order_id, filled_order)
 
-        # 5. Handle fill
+        # 5. Handle fill (full or partial)
         cost: CostBreakdown | None = None
-        if filled_order.status == OrderStatus.FILLED:
-            self._orders_filled += 1
+        if filled_order.status in {OrderStatus.FILLED, OrderStatus.PARTIALLY_FILLED}:
+            if filled_order.status == OrderStatus.FILLED:
+                self._orders_filled += 1
             self._position_tracker.apply_fill(
                 symbol=filled_order.symbol,
                 side=filled_order.side,
@@ -213,7 +234,7 @@ class ExecutionEngine:
         return ExecutionReport(
             order=signal,
             accepted=True,
-            fill_price=filled_order.avg_fill_price or None,
+            fill_price=filled_order.avg_fill_price if filled_order.filled_quantity else None,
             fill_quantity=filled_order.filled_quantity or None,
             cost=cost,
         )
@@ -266,10 +287,21 @@ class ExecutionEngine:
                 side=filled_order.side,
                 quantity=filled_order.filled_quantity,
                 price=filled_order.avg_fill_price,
-                instrument_type=InstrumentType.EQUITY_DELIVERY,
+                instrument_type=self._infer_instrument_type(filled_order),
                 exchange=filled_order.exchange,
             )
             return self._cost_engine.compute_costs(trade)
         except Exception:
             logger.exception("Cost computation failed for %s", filled_order.order_id)
             return None
+
+    @staticmethod
+    def _infer_instrument_type(order: BrokerOrder) -> InstrumentType:
+        """Derive instrument type from order fields."""
+        if order.option_type is not None:
+            return InstrumentType.OPTIONS
+        if order.expiry is not None:
+            return InstrumentType.FUTURES
+        if order.product_type == ProductType.MIS:
+            return InstrumentType.EQUITY_INTRADAY
+        return InstrumentType.EQUITY_DELIVERY

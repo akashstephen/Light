@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from light.core.errors import ConfigError
+
+_logger = logging.getLogger("light.config")
 
 
 @dataclass
@@ -16,7 +19,7 @@ class CostRates:
     brokerage_pct: float = 0.03
     stt_buy_pct: float = 0.0
     stt_sell_pct: float = 0.0
-    exchange_txn_pct: float = 0.00345
+    exchange_txn_pct: float = 0.00297
     gst_pct: float = 18.0
     stamp_duty_buy_pct: float = 0.0
     sebi_fee_pct: float = 0.0001
@@ -83,14 +86,14 @@ class LightConfig:
     ))
     costs_futures: CostRates = field(default_factory=lambda: CostRates(
         brokerage_pct=0.03,
-        stt_sell_pct=0.0125,
+        stt_sell_pct=0.02,
         exchange_txn_pct=0.00173,
         stamp_duty_buy_pct=0.002,
     ))
     costs_options: CostRates = field(default_factory=lambda: CostRates(
         brokerage_pct=0.03,
-        stt_sell_pct=0.0625,
-        exchange_txn_pct=0.0468,
+        stt_sell_pct=0.1,
+        exchange_txn_pct=0.03503,
         stamp_duty_buy_pct=0.003,
     ))
 
@@ -100,6 +103,11 @@ def _apply_section(target: object, data: dict[str, object]) -> None:
     for key, value in data.items():
         if hasattr(target, key):
             setattr(target, key, value)
+        else:
+            _logger.warning(
+                "Unknown config key '%s' in section %s — ignored",
+                key, type(target).__name__,
+            )
 
 
 def load_config(path: str | Path = "config/default.toml") -> LightConfig:
@@ -111,6 +119,7 @@ def load_config(path: str | Path = "config/default.toml") -> LightConfig:
     config_path = Path(path)
 
     if not config_path.exists():
+        _logger.warning("Config file %s not found — using defaults", config_path)
         return config
 
     try:

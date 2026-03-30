@@ -464,7 +464,7 @@ class StrategyCemetery:
         if cond_type == "COST_REDUCTION":
             threshold = entry["death_reason"].get("cost_breakeven_reduction_pct")
             if threshold is None:
-                return False
+                threshold = 20.0
             return bool(current.get("cost_reduction_pct", 0) >= threshold)
         if cond_type == "REGIME_RETURN":
             return bool(
@@ -499,16 +499,16 @@ class StrategyCemetery:
         with likelihood ratios for each met condition.
         """
         base_rates: dict[str, float] = {
-            "COST_KILLED": 0.40,
-            "REGIME_DEPENDENT": 0.30,
-            "CROWDED_OUT": 0.25,
-            "CAPACITY_LIMITED": 0.20,
-            "OVERFITTING": 0.05,
-            "STRUCTURAL_CHANGE": 0.10,
-            "DATA_QUALITY": 0.15,
-            "INSUFFICIENT_LIQUIDITY": 0.15,
-            "OPERATIONAL_FAIL": 0.20,
-            "PERMANENTLY_DEAD": 0.01,
+            "cost_killed": 0.40,
+            "regime_dependent": 0.30,
+            "crowded_out": 0.25,
+            "capacity_limited": 0.20,
+            "overfitting": 0.05,
+            "structural_change": 0.10,
+            "data_quality": 0.15,
+            "insufficient_liquidity": 0.15,
+            "operational_fail": 0.20,
+            "permanently_dead": 0.01,
         }
         condition_lr: dict[str, float] = {
             "COST_REDUCTION": 3.0,
@@ -516,7 +516,7 @@ class StrategyCemetery:
             "CORRELATION_CHANGE": 2.0,
             "VOLATILITY_CHANGE": 1.5,
             "LIQUIDITY_IMPROVEMENT": 2.0,
-            "DATA_QUALITY_IMPROVEMENT": 1.8,
+            "DATA_FIX": 1.8,
         }
 
         death_cat = entry.get("death_reason", {}).get("category", "")

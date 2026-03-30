@@ -69,7 +69,8 @@ class TelegramClient:
             return True
 
         text = self._format_alert(alert)
-        return self._send_message(text)
+        retries = 3 if alert.level == AlertLevel.CRITICAL else 0
+        return self._send_message(text, max_retries=retries)
 
     def flush_batch(self) -> bool:
         """Force-send all queued INFO alerts as a single summary."""
@@ -118,8 +119,11 @@ class TelegramClient:
         lines.append(f"_{alert.timestamp.strftime('%Y-%m-%d %H:%M:%S UTC')}_")
         return "\n".join(lines)
 
-    def _send_message(self, text: str) -> bool:
-        """Send via Telegram Bot API with rate limiting."""
+    def _send_message(self, text: str, *, max_retries: int = 0) -> bool:
+        """Send via Telegram Bot API with rate limiting.
+
+        Critical messages should use max_retries > 0.
+        """
         self._enforce_rate_limit()
 
         payload: dict[str, Any] = {
@@ -128,16 +132,28 @@ class TelegramClient:
             "parse_mode": "Markdown",
         }
 
-        try:
-            self._http_sender(
-                self.BASE_URL.format(token=self.bot_token, method="sendMessage"),
-                payload,
-            )
-            self._send_timestamps.append(time.monotonic())
-            return True
-        except Exception:
-            self.logger.exception("Failed to send Telegram message")
-            return False
+        for attempt in range(max_retries + 1):
+            try:
+                self._http_sender(
+                    self.BASE_URL.format(token=self.bot_token, method="sendMessage"),
+                    payload,
+                )
+                self._send_timestamps.append(time.monotonic())
+                return True
+            except Exception:
+                if attempt < max_retries:
+                    backoff = 2 ** attempt
+                    self.logger.warning(
+                        "Telegram send failed (attempt %d/%d), retrying in %ds",
+                        attempt + 1, max_retries + 1, backoff,
+                    )
+                    time.sleep(backoff)
+                else:
+                    self.logger.exception(
+                        "Failed to send Telegram message after %d attempts",
+                        attempt + 1,
+                    )
+        return False
 
     def _enforce_rate_limit(self) -> None:
         """Simple sliding-window rate limiter."""

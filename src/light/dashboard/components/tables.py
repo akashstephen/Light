@@ -16,7 +16,7 @@ def styled_table(
     page_size: int = 15,
 ) -> Any:
     """Dark-themed data table with sorting and pagination."""
-    return dash_table.DataTable(
+    return dash_table.DataTable(  # type: ignore[attr-defined]
         id=table_id or "table",
         data=data,
         columns=columns,

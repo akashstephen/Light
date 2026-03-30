@@ -248,7 +248,7 @@ layout = html.Div(
         section_header("Recent Logs"),
         dbc.Card(
             dbc.CardBody(
-                dash_table.DataTable(
+                dash_table.DataTable(  # type: ignore[attr-defined]
                     id="system-log-table",
                     columns=[
                         {"name": c, "id": c} for c in ["Timestamp", "Level", "Module", "Message"]

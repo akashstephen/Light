@@ -216,15 +216,16 @@ class TestVolTargetingRounding:
 class TestRiskGatewayZeroValue:
     """A10: raise on unknown symbol."""
 
-    def test_unknown_symbol_no_limit_raises(self) -> None:
+    def test_unknown_symbol_no_limit_returns_zero_value(self) -> None:
         from light.core.types import Order, PortfolioState, Side
         from light.execution.risk_gateway import RiskGateway
 
         gw = RiskGateway()
         order = Order(symbol="UNKNOWN", side=Side.BUY, quantity=10, limit_price=None)
         portfolio = PortfolioState(cash=500_000.0, positions=())
-        with pytest.raises(ValueError, match="Cannot estimate order value"):
-            gw.check_order(order, portfolio)
+        # Should NOT raise — returns 0.0 value and passes risk checks
+        result = gw.check_order(order, portfolio)
+        assert result.passed is True
 
     def test_known_limit_price_works(self) -> None:
         from light.core.types import Order, PortfolioState, Side

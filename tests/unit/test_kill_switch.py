@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from light.core.config import RiskConfig
-from light.core.errors import BrokerError, ExecutionError
+from light.core.errors import BrokerError
 from light.core.types import (
     BrokerOrder,
     BrokerPosition,
@@ -74,14 +74,29 @@ class FakeBroker:
         pass
 
 
+class _FakeOrderManager:
+    """Minimal fake for testing kill switch order cancellation."""
+
+    def __init__(self, active: list[BrokerOrder] | None = None) -> None:
+        self._active = active or []
+
+    @property
+    def active_orders(self) -> list[BrokerOrder]:
+        return self._active
+
+
 # ── KillSwitch Tests ─────────────────────────────────────────────────────────
 
 
 class TestKillSwitch:
     def test_trigger_cancels_all_orders(self, tmp_path: Path) -> None:
         broker = FakeBroker()
-        ks = KillSwitch(broker, state_dir=tmp_path)
-        ks.open_order_ids = ["order-1", "order-2", "order-3"]
+        orders = [
+            BrokerOrder(order_id=f"order-{i}", symbol="X", status=OrderStatus.PLACED)
+            for i in range(1, 4)
+        ]
+        om = _FakeOrderManager(active=orders)
+        ks = KillSwitch(broker, state_dir=tmp_path, override_secret="test-secret", order_manager=om)
 
         ks.trigger("test reason")
 
@@ -97,7 +112,7 @@ class TestKillSwitch:
                 "TCS", Exchange.NSE, ProductType.CNC, -50, 3500.0, 3600.0, -5000.0
             ),
         ]
-        ks = KillSwitch(broker, state_dir=tmp_path)
+        ks = KillSwitch(broker, state_dir=tmp_path, override_secret="test-secret")
 
         ks.trigger("emergency")
 
@@ -119,8 +134,10 @@ class TestKillSwitch:
                 "INFY", Exchange.NSE, ProductType.CNC, 200, 1500.0, 1450.0, -10000.0
             ),
         ]
-        ks = KillSwitch(broker, state_dir=tmp_path)
-        ks.open_order_ids = ["order-1"]
+        om = _FakeOrderManager(active=[
+            BrokerOrder(order_id="order-1", symbol="X", status=OrderStatus.PLACED),
+        ])
+        ks = KillSwitch(broker, state_dir=tmp_path, override_secret="test-secret", order_manager=om)
 
         result = ks.trigger("drawdown exceeded", initiated_by="risk_manager")
 
@@ -134,7 +151,7 @@ class TestKillSwitch:
 
     def test_trigger_persists_state_to_disk(self, tmp_path: Path) -> None:
         broker = FakeBroker()
-        ks = KillSwitch(broker, state_dir=tmp_path)
+        ks = KillSwitch(broker, state_dir=tmp_path, override_secret="test-secret")
 
         ks.trigger("test persist")
 
@@ -146,7 +163,7 @@ class TestKillSwitch:
 
     def test_is_active_reads_from_disk(self, tmp_path: Path) -> None:
         broker = FakeBroker()
-        ks = KillSwitch(broker, state_dir=tmp_path)
+        ks = KillSwitch(broker, state_dir=tmp_path, override_secret="test-secret")
 
         assert ks.is_active() is False
         ks.trigger("activate")
@@ -154,21 +171,25 @@ class TestKillSwitch:
 
     def test_is_active_false_when_no_state_file(self, tmp_path: Path) -> None:
         broker = FakeBroker()
-        ks = KillSwitch(broker, state_dir=tmp_path / "nonexistent")
+        ks = KillSwitch(broker, state_dir=tmp_path / "nonexistent", override_secret="test-secret")
 
         assert ks.is_active() is False
 
-    def test_double_trigger_raises_error(self, tmp_path: Path) -> None:
+    def test_double_trigger_retries_successfully(self, tmp_path: Path) -> None:
         broker = FakeBroker()
-        ks = KillSwitch(broker, state_dir=tmp_path)
+        ks = KillSwitch(broker, state_dir=tmp_path, override_secret="test-secret")
 
-        ks.trigger("first")
-        with pytest.raises(ExecutionError, match="already active"):
-            ks.trigger("second")
+        result1 = ks.trigger("first")
+        assert result1.status == "ACTIVATED"
+
+        # Re-trigger should succeed (for retry after partial failure)
+        result2 = ks.trigger("second")
+        assert result2.status == "ACTIVATED"
+        assert ks.is_active()
 
     def test_deactivate_with_correct_code(self, tmp_path: Path) -> None:
         broker = FakeBroker()
-        ks = KillSwitch(broker, state_dir=tmp_path)
+        ks = KillSwitch(broker, state_dir=tmp_path, override_secret="test-secret")
         ks.trigger("test")
 
         code = ks.generate_override_code()
@@ -178,7 +199,7 @@ class TestKillSwitch:
 
     def test_deactivate_with_wrong_code_raises(self, tmp_path: Path) -> None:
         broker = FakeBroker()
-        ks = KillSwitch(broker, state_dir=tmp_path)
+        ks = KillSwitch(broker, state_dir=tmp_path, override_secret="test-secret")
         ks.trigger("test")
 
         with pytest.raises(ValueError, match="Invalid override code"):
@@ -186,11 +207,11 @@ class TestKillSwitch:
 
     def test_state_survives_new_instance(self, tmp_path: Path) -> None:
         broker = FakeBroker()
-        ks1 = KillSwitch(broker, state_dir=tmp_path)
+        ks1 = KillSwitch(broker, state_dir=tmp_path, override_secret="test-secret")
         ks1.trigger("persist test")
 
         # New instance pointing at the same state directory
-        ks2 = KillSwitch(broker, state_dir=tmp_path)
+        ks2 = KillSwitch(broker, state_dir=tmp_path, override_secret="test-secret")
         assert ks2.is_active() is True
 
     def test_trigger_with_broker_error_still_reports(self, tmp_path: Path) -> None:
@@ -201,7 +222,7 @@ class TestKillSwitch:
             ),
         ]
         broker.fail_on_place_order = True
-        ks = KillSwitch(broker, state_dir=tmp_path)
+        ks = KillSwitch(broker, state_dir=tmp_path, override_secret="test-secret")
 
         result = ks.trigger("error test")
 
@@ -212,7 +233,7 @@ class TestKillSwitch:
 
     def test_trigger_handles_empty_portfolio(self, tmp_path: Path) -> None:
         broker = FakeBroker()
-        ks = KillSwitch(broker, state_dir=tmp_path)
+        ks = KillSwitch(broker, state_dir=tmp_path, override_secret="test-secret")
 
         result = ks.trigger("empty portfolio")
 

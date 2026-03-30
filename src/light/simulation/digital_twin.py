@@ -280,12 +280,13 @@ class MonteCarloEngine:
         paths: NDArray[np.float64],
         start_time: dt.datetime,
         symbol: str = "SIM",
+        seed: int | None = None,
     ) -> list[list[ReplayBar]]:
         """Convert Monte Carlo paths to ReplayBar sequences.
 
         Returns list of bar sequences (one per path).
         """
-        rng = np.random.default_rng(42)
+        rng = np.random.default_rng(seed)
         interval = dt.timedelta(minutes=self.config.dt_minutes)
         result: list[list[ReplayBar]] = []
 

@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from collections import defaultdict
+from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum, auto
@@ -115,7 +115,7 @@ class MetricsCollector:
     def __init__(self) -> None:
         self._counters: dict[str, float] = defaultdict(float)
         self._gauges: dict[str, float] = {}
-        self._histograms: dict[str, list[float]] = defaultdict(list)
+        self._histograms: dict[str, deque[float]] = defaultdict(lambda: deque(maxlen=10_000))
         self._points: list[MetricPoint] = []
         self._start_time = time.monotonic()
 

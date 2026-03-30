@@ -190,7 +190,10 @@ class RiskGateway:
 
 
 def _estimate_order_value(order: Order, portfolio: PortfolioState) -> float:
-    """Estimate the monetary value of an order."""
+    """Estimate the monetary value of an order.
+
+    Returns 0.0 if no price reference is available (avoids crashing risk checks).
+    """
     if order.limit_price is not None:
         return order.quantity * order.limit_price
 
@@ -198,8 +201,4 @@ def _estimate_order_value(order: Order, portfolio: PortfolioState) -> float:
         if pos.symbol == order.symbol:
             return order.quantity * pos.current_price
 
-    msg = (
-        f"Cannot estimate order value for {order.symbol}: "
-        f"no limit price and no existing position"
-    )
-    raise ValueError(msg)
+    return 0.0

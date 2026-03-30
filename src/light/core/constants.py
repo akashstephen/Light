@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import datetime
+import logging
 from zoneinfo import ZoneInfo
+
+_logger = logging.getLogger("light.constants")
 
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -37,8 +40,15 @@ NSE_HOLIDAYS: frozenset[datetime.date] = frozenset(
 )
 
 
+_NSE_HOLIDAY_YEARS: frozenset[int] = frozenset(d.year for d in NSE_HOLIDAYS)
+
+
 def is_trading_day(d: datetime.date) -> bool:
     """Check if a date is a trading day (not weekend, not holiday)."""
     if d.weekday() >= 5:  # Saturday=5, Sunday=6
         return False
+    if d.year not in _NSE_HOLIDAY_YEARS:
+        _logger.warning(
+            "NSE_HOLIDAYS does not cover year %d — holiday check may be incomplete", d.year,
+        )
     return d not in NSE_HOLIDAYS

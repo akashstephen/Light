@@ -99,9 +99,12 @@ class PositionTracker:
             return None
         return self._to_position(state)
 
-    def get_all_positions(self) -> list[Position]:
-        """Return a list of all open positions."""
-        return [self._to_position(s) for s in self._positions.values()]
+    def get_all_positions(self, prices: dict[str, float] | None = None) -> list[Position]:
+        """Return a list of all open positions.
+
+        If *prices* is provided, current_price is set from it.
+        """
+        return [self._to_position(s, prices) for s in self._positions.values()]
 
     def get_portfolio_value(self, prices: dict[str, float]) -> float:
         """Compute total portfolio market value using supplied prices.
@@ -183,11 +186,15 @@ class PositionTracker:
     # ── Internals ───────────────────────────────────────────────────────
 
     @staticmethod
-    def _to_position(state: _PositionState) -> Position:
+    def _to_position(
+        state: _PositionState,
+        prices: dict[str, float] | None = None,
+    ) -> Position:
+        price = prices.get(state.symbol, 0.0) if prices else 0.0
         return Position(
             symbol=state.symbol,
             quantity=state.quantity,
             avg_price=state.avg_price,
-            current_price=0.0,
+            current_price=price,
             strategy_id=state.strategy_id,
         )

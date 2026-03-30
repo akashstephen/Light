@@ -255,7 +255,7 @@ class SymbolMaster:
 
         # Merge factors
         df = df.merge(factors[["date", "factor"]], on="date", how="left")
-        df["factor"] = df["factor"].fillna(1.0)
+        df["factor"] = df["factor"].ffill().fillna(1.0)
 
         # Apply to price columns
         for col in ["open", "high", "low", "close"]:

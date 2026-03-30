@@ -307,7 +307,7 @@ class DataIngester:
                     "volume": int(
                         row.get("TOTTRDQTY", row.get("TOTRDQTY", "0"))
                     ),
-                    "adjusted_close": float(row["CLOSE"]),
+                    "adjusted_close": float(row["CLOSE"]),  # placeholder: pre-adjustment
                 }
                 records.append(record)
             except (KeyError, ValueError) as e:
@@ -349,8 +349,10 @@ class DataIngester:
             drop=True
         )
 
+        tmp_path = parquet_path.with_suffix(".tmp")
         table = pa.Table.from_pandas(combined, schema=OHLCV_SCHEMA)
-        pq.write_table(table, parquet_path, compression="snappy")
+        pq.write_table(table, tmp_path, compression="snappy")
+        tmp_path.rename(parquet_path)
 
         logger.debug("Wrote %d records to %s", len(combined), parquet_path)
         return parquet_path

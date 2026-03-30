@@ -160,26 +160,27 @@ class _BucketModel:
     _sum_y: float = 0.0
     _sum_xx: float = 0.0
     _sum_xy: float = 0.0
+    _sum_w: float = 0.0
     last_updated: datetime | None = None
 
     @property
     def impact_coefficient(self) -> float:
         if self.n_observations < 3:
             return 0.0
-        n = self.n_observations
-        denom = n * self._sum_xx - self._sum_x**2
-        scale = n * self._sum_xx if self._sum_xx > 0 else 1.0
+        w = self._sum_w
+        denom = w * self._sum_xx - self._sum_x**2
+        scale = w * self._sum_xx if self._sum_xx > 0 else 1.0
         if abs(denom) < 1e-10 * scale:
             return 0.0
-        return (n * self._sum_xy - self._sum_x * self._sum_y) / denom
+        return (w * self._sum_xy - self._sum_x * self._sum_y) / denom
 
     @property
     def impact_intercept(self) -> float:
         if self.n_observations < 3:
             return self.slippage_bps
-        n = self.n_observations
+        w = self._sum_w
         coeff = self.impact_coefficient
-        return (self._sum_y - coeff * self._sum_x) / n
+        return (self._sum_y - coeff * self._sum_x) / w
 
 
 # ── Time Bucket Classification ───────────────────────────────────────────────
@@ -299,6 +300,7 @@ class OnlineCostCalibrator:
 
         # Update impact regression statistics with EWMA decay
         decay = 1 - alpha
+        model._sum_w = decay * model._sum_w + 1.0
         model._sum_x = decay * model._sum_x + obs.order_size_pct_adv
         model._sum_y = decay * model._sum_y + actual_slippage
         model._sum_xx = decay * model._sum_xx + obs.order_size_pct_adv**2
@@ -375,6 +377,7 @@ class OnlineCostCalibrator:
             agg._sum_y += m._sum_y
             agg._sum_xx += m._sum_xx
             agg._sum_xy += m._sum_xy
+            agg._sum_w += m._sum_w
         return agg
 
     # ── Export for Backtest ───────────────────────────────────────────────

@@ -127,10 +127,11 @@ class BacktestEngine:
             self._equity_curve.append((current_date, equity))
 
             if i > 0:
-                if self._prev_equity > 0:
-                    daily_ret = (equity / self._prev_equity) - 1.0
-                else:
-                    daily_ret = 0.0
+                daily_ret = (
+                    (equity / self._prev_equity) - 1.0
+                    if self._prev_equity > 0
+                    else 0.0
+                )
                 self._daily_returns.append((current_date, daily_ret))
 
             # 4. Assert portfolio accounting identity

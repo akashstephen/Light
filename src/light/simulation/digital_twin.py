@@ -93,7 +93,8 @@ class FillModel:
         if not touched:
             return FillResult(filled=False, fill_price=0.0, slippage=0.0, partial_fill_ratio=0.0)
 
-        slippage = abs(fill_price - (limit_price or bar_close))
+        # Slippage = distance from mid-price (bar_close) to fill price
+        slippage = abs(fill_price - bar_close)
         return FillResult(
             filled=True,
             fill_price=fill_price,

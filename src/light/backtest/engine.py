@@ -399,9 +399,11 @@ class BacktestEngine:
         )
 
         # Sharpe ratio (annualized, risk-free = 0 for simplicity)
-        if len(daily_rets) > 1 and np.std(daily_rets) > 0:
+        if len(daily_rets) > 1 and np.std(daily_rets, ddof=1) > 0:
             sharpe = (
-                np.mean(daily_rets) / np.std(daily_rets) * np.sqrt(252)
+                np.mean(daily_rets)
+                / np.std(daily_rets, ddof=1)
+                * np.sqrt(252)
             )
         else:
             sharpe = 0.0
@@ -452,19 +454,34 @@ class BacktestEngine:
         )
 
     def _compute_trade_pnls(self) -> list[float]:
-        """Compute PnL per round trip using FIFO matching."""
-        # Group trades by symbol
-        buys: dict[str, list[TradeRecord]] = defaultdict(list)
+        """Compute PnL per round trip using FIFO matching with partial closes."""
+        buys: dict[str, list[tuple[int, float, CostBreakdown]]] = defaultdict(list)
         pnls: list[float] = []
 
         for trade in self._trades:
             if trade.side == Side.BUY:
-                buys[trade.symbol].append(trade)
+                buys[trade.symbol].append(
+                    (trade.quantity, trade.price, trade.cost)
+                )
             elif trade.side == Side.SELL and buys[trade.symbol]:
-                buy = buys[trade.symbol].pop(0)
-                gross_pnl = (trade.price - buy.price) * trade.quantity
-                costs = buy.cost.total + trade.cost.total
-                pnls.append(gross_pnl - costs)
+                remaining = trade.quantity
+                sell_cost_per_unit = trade.cost.total / max(trade.quantity, 1)
+                while remaining > 0 and buys[trade.symbol]:
+                    buy_qty, buy_price, buy_cost = buys[trade.symbol][0]
+                    matched = min(remaining, buy_qty)
+                    buy_cost_per_unit = buy_cost.total / max(buy_qty, 1)
+                    gross_pnl = (trade.price - buy_price) * matched
+                    costs = buy_cost_per_unit * matched + sell_cost_per_unit * matched
+                    pnls.append(gross_pnl - costs)
+                    if matched == buy_qty:
+                        buys[trade.symbol].pop(0)
+                    else:
+                        buys[trade.symbol][0] = (
+                            buy_qty - matched,
+                            buy_price,
+                            buy_cost,
+                        )
+                    remaining -= matched
 
         return pnls
 

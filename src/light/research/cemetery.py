@@ -511,12 +511,12 @@ class StrategyCemetery:
             "PERMANENTLY_DEAD": 0.01,
         }
         condition_lr: dict[str, float] = {
-            "cost_reduction": 3.0,
-            "regime_return": 2.5,
-            "correlation_change": 2.0,
-            "volatility_change": 1.5,
-            "liquidity_improvement": 2.0,
-            "data_quality_improvement": 1.8,
+            "COST_REDUCTION": 3.0,
+            "REGIME_RETURN": 2.5,
+            "CORRELATION_CHANGE": 2.0,
+            "VOLATILITY_CHANGE": 1.5,
+            "LIQUIDITY_IMPROVEMENT": 2.0,
+            "DATA_QUALITY_IMPROVEMENT": 1.8,
         }
 
         death_cat = entry.get("death_reason", {}).get("category", "")

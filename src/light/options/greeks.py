@@ -73,8 +73,11 @@ def _d1d2(
     """Compute d1 and d2."""
     t_safe = np.maximum(t, _MIN_T)
     sqrt_t = np.sqrt(t_safe)
-    d1 = (np.log(s / k) + (r - q + 0.5 * sigma**2) * t_safe) / (sigma * sqrt_t)
-    d2 = d1 - sigma * sqrt_t
+    sigma_safe = np.maximum(sigma, 1e-12)
+    d1 = (np.log(s / k) + (r - q + 0.5 * sigma_safe**2) * t_safe) / (
+        sigma_safe * sqrt_t
+    )
+    d2 = d1 - sigma_safe * sqrt_t
     return d1, d2
 
 
@@ -203,10 +206,11 @@ def bs_greeks(
     # Near-expiry: gamma/vega/theta unreliable, delta → intrinsic
     if np.any(near_expiry):
         itm_call = s_a > k_a
+        itm_put = s_a < k_a
         intrinsic_delta = np.where(
             is_call_arr,
             np.where(itm_call, 1.0, 0.0),
-            np.where(~itm_call, -1.0, 0.0),
+            np.where(itm_put, -1.0, 0.0),
         )
         delta = np.where(near_expiry, intrinsic_delta, delta)
         gamma = np.where(near_expiry, np.nan, gamma)

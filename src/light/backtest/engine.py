@@ -127,7 +127,10 @@ class BacktestEngine:
             self._equity_curve.append((current_date, equity))
 
             if i > 0:
-                daily_ret = (equity / self._prev_equity) - 1.0
+                if self._prev_equity > 0:
+                    daily_ret = (equity / self._prev_equity) - 1.0
+                else:
+                    daily_ret = 0.0
                 self._daily_returns.append((current_date, daily_ret))
 
             # 4. Assert portfolio accounting identity
@@ -175,10 +178,15 @@ class BacktestEngine:
         if not self._pending_orders:
             return
 
-        # Build symbol → open price lookup
+        # Build symbol → bar data lookup
         open_prices: dict[str, float] = {}
+        high_prices: dict[str, float] = {}
+        low_prices: dict[str, float] = {}
         for _, row in today_bars.iterrows():
-            open_prices[row["symbol"]] = float(row["open"])
+            sym = row["symbol"]
+            open_prices[sym] = float(row["open"])
+            high_prices[sym] = float(row["high"])
+            low_prices[sym] = float(row["low"])
 
         unfilled: list[tuple[date, Order]] = []
         for signal_date, order in self._pending_orders:
@@ -188,7 +196,11 @@ class BacktestEngine:
                 continue
 
             base_price = open_prices[order.symbol]
-            fill_price = self._apply_slippage(base_price, order.side)
+            bar_high = high_prices[order.symbol]
+            bar_low = low_prices[order.symbol]
+            fill_price = self._apply_slippage(
+                base_price, order.side, bar_low, bar_high
+            )
 
             # Compute costs
             trade = Trade(
@@ -212,6 +224,19 @@ class BacktestEngine:
                         fill_price,
                         total_cost,
                         self._cash,
+                    )
+                    continue
+
+            # Check position sufficiency for sells
+            if order.side == Side.SELL:
+                pos = self._positions.get(order.symbol)
+                if pos is None or pos.quantity < order.quantity:
+                    held = pos.quantity if pos else 0
+                    logger.warning(
+                        "Insufficient position for SELL %d %s (hold %d)",
+                        order.quantity,
+                        order.symbol,
+                        held,
                     )
                     continue
 
@@ -266,12 +291,21 @@ class BacktestEngine:
             signal_date,
         )
 
-    def _apply_slippage(self, price: float, side: Side) -> float:
-        """Apply slippage to fill price."""
+    def _apply_slippage(
+        self, price: float, side: Side,
+        bar_low: float | None = None, bar_high: float | None = None,
+    ) -> float:
+        """Apply slippage to fill price, clamped to bar's [low, high]."""
         slippage_frac = self.config.slippage_bps / 10_000.0
         if side == Side.BUY:
-            return round(price * (1 + slippage_frac), 2)
-        return round(price * (1 - slippage_frac), 2)
+            slipped = round(price * (1 + slippage_frac), 2)
+            if bar_high is not None:
+                slipped = min(slipped, bar_high)
+        else:
+            slipped = round(price * (1 - slippage_frac), 2)
+            if bar_low is not None:
+                slipped = max(slipped, bar_low)
+        return slipped
 
     # ── Position Management ──────────────────────────────────────────────
 

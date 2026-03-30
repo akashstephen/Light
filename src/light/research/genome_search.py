@@ -9,8 +9,10 @@ Architecture reference: Section 13.8 — Alpha Genome Search.
 
 from __future__ import annotations
 
+import math
 import random
 import uuid
+from collections import Counter
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any
@@ -514,20 +516,62 @@ def hamming_distance(a: list[str], b: list[str]) -> float:
     return mismatches / length
 
 
+def assign_rank_fitness(population: list[StrategyGenome]) -> list[StrategyGenome]:
+    """Return population with rank-based fitness in [0, 1].
+
+    Rank-based fitness is scale-invariant and prevents fitness-proportionate
+    selection from being dominated by outliers.  Returns new genome objects
+    since StrategyGenome is frozen.
+    """
+    if not population:
+        return []
+    ranked = sorted(range(len(population)), key=lambda i: population[i].fitness)
+    result: list[StrategyGenome] = list(population)
+    for rank, idx in enumerate(ranked):
+        old = population[idx]
+        result[idx] = StrategyGenome(
+            genome_id=old.genome_id,
+            genome_version=old.genome_version,
+            universe_gene=old.universe_gene,
+            signal_gene=old.signal_gene,
+            entry_gene=old.entry_gene,
+            exit_gene=old.exit_gene,
+            sizing_gene=old.sizing_gene,
+            filter_gene=old.filter_gene,
+            parent_ids=old.parent_ids,
+            mutation_history=old.mutation_history,
+            generation=old.generation,
+            fitness=(rank + 1) / len(population),
+        )
+    return result
+
+
 def population_diversity(population: list[StrategyGenome]) -> float:
-    """Mean pairwise Hamming distance across the population."""
+    """Shannon entropy averaged across gene positions.
+
+    O(n*L) instead of O(n^2*L) pairwise Hamming.  Returns average
+    bits per position — higher means more diverse.
+    """
     if len(population) < 2:
         return 1.0
 
     encoded = [g.encode() for g in population]
-    total = 0.0
-    pairs = 0
-    for i in range(len(encoded)):
-        for j in range(i + 1, len(encoded)):
-            total += hamming_distance(encoded[i], encoded[j])
-            pairs += 1
+    if not encoded or not encoded[0]:
+        return 1.0
 
-    return total / pairs if pairs > 0 else 1.0
+    n_positions = len(encoded[0])
+    total_entropy = 0.0
+
+    for pos in range(n_positions):
+        alleles = [e[pos] if pos < len(e) else "" for e in encoded]
+        freqs = Counter(alleles)
+        n = len(alleles)
+        h = -sum(
+            (c / n) * math.log2(c / n) for c in freqs.values() if c > 0
+        )
+        total_entropy += h
+
+    return total_entropy / n_positions
 
 
 # ── Alpha Genome Search Engine ───────────────────────────────────────────────

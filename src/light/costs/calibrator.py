@@ -297,11 +297,15 @@ class OnlineCostCalibrator:
             part = 1.0 if obs.was_partial else 0.0
             model.partial_fill_rate = alpha * part + (1 - alpha) * model.partial_fill_rate
 
-        # Update impact regression statistics
-        model._sum_x += obs.order_size_pct_adv
-        model._sum_y += actual_slippage
-        model._sum_xx += obs.order_size_pct_adv**2
-        model._sum_xy += obs.order_size_pct_adv * actual_slippage
+        # Update impact regression statistics with EWMA decay
+        decay = 1 - alpha
+        model._sum_x = decay * model._sum_x + obs.order_size_pct_adv
+        model._sum_y = decay * model._sum_y + actual_slippage
+        model._sum_xx = decay * model._sum_xx + obs.order_size_pct_adv**2
+        model._sum_xy = (
+            decay * model._sum_xy
+            + obs.order_size_pct_adv * actual_slippage
+        )
 
         model.n_observations += 1
         model.last_updated = obs.timestamp
@@ -453,9 +457,11 @@ class OnlineCostCalibrator:
     # ── Internal ─────────────────────────────────────────────────────────
 
     def _compute_slippage_bps(self, obs: CostObservation) -> float:
-        if obs.order_price == 0:
-            return 0.0
-        return abs(obs.fill_price - obs.order_price) / obs.order_price * 10_000
+        # Scale-invariant: use max(|price|, tick_size) to avoid noise
+        # amplification on cheap instruments (deep OTM options, penny stocks)
+        _tick_size = 0.05  # NSE minimum tick for equities
+        denom = max(abs(obs.order_price), _tick_size)
+        return abs(obs.fill_price - obs.order_price) / denom * 10_000
 
     def _conservative_default(
         self, instrument: str, size_pct_adv: float

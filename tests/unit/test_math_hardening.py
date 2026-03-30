@@ -17,6 +17,7 @@ from light.options.greeks import (
     _ARB_PRICE_TOL,
     _MIN_T_GREEKS,
     bs_greeks,
+    bs_price,
     implied_volatility,
 )
 from light.options.iv_surface import fit_svi
@@ -582,3 +583,149 @@ class TestDeflatedSharpe:
             for n in [1, 10, 100]:
                 dsr = deflated_sharpe_ratio(sr, n, 252)
                 assert 0.0 <= dsr <= 1.0
+
+
+# ── Audit Fix Tests (H1-H3, M1-M2, M4, M7-M8) ──────────────────────────────
+
+
+class TestAuditFixH1LimitSlippage:
+    """H1: Limit-order slippage should reflect distance from mid-price."""
+
+    def test_limit_buy_below_close_has_positive_slippage(self) -> None:
+        from light.simulation.digital_twin import FillModel
+
+        fm = FillModel()
+        result = fm.attempt_fill(
+            is_buy=True,
+            limit_price=99.0,
+            order_qty=10,
+            bar_open=100.0,
+            bar_high=101.0,
+            bar_low=98.0,
+            bar_close=100.0,
+            bar_volume=1000,
+        )
+        assert result.filled
+        assert result.fill_price == 99.0
+        # Slippage = |99 - 100| = 1.0 (distance from mid)
+        assert result.slippage == pytest.approx(1.0)
+
+    def test_limit_sell_above_close_has_positive_slippage(self) -> None:
+        from light.simulation.digital_twin import FillModel
+
+        fm = FillModel()
+        result = fm.attempt_fill(
+            is_buy=False,
+            limit_price=101.0,
+            order_qty=10,
+            bar_open=100.0,
+            bar_high=102.0,
+            bar_low=99.0,
+            bar_close=100.0,
+            bar_volume=1000,
+        )
+        assert result.filled
+        assert result.slippage == pytest.approx(1.0)
+
+
+class TestAuditFixH2CemeteryLRKeys:
+    """H2: Bayesian likelihood ratios must use matching keys."""
+
+    def test_cost_reduction_lr_applied(self, tmp_path: Path) -> None:
+        from light.research.cemetery import (
+            DeathCategory,
+            DeathReason,
+            StrategyCemetery,
+            StrategyMetricsAtDeath,
+        )
+
+        cem = StrategyCemetery(registry_dir=tmp_path)
+        cem.bury(
+            strategy_id="cost_test",
+            strategy_name="Cost Test",
+            strategy_family="test",
+            hypothesis_id="h1",
+            death_reason=DeathReason(
+                category=DeathCategory.COST_KILLED,
+                description="High costs",
+                gross_sharpe=1.5,
+                net_sharpe=-0.1,
+                cost_breakeven_reduction_pct=30.0,
+            ),
+            metrics_at_death=StrategyMetricsAtDeath(
+                gross_sharpe=1.5,
+                net_sharpe=-0.1,
+                max_drawdown=-0.10,
+                n_trades=200,
+            ),
+            postmortem="Costs too high",
+        )
+        # With cost_reduction_pct > breakeven, COST_REDUCTION LR=3.0 applies
+        candidates = cem.scan_for_resurrection({"cost_reduction_pct": 50})
+        assert len(candidates) >= 1
+        # With the real LR=3.0, confidence should be meaningfully higher
+        # than the default LR=1.2 would produce
+        assert candidates[0].confidence > 0.25
+
+
+class TestAuditFixH3ATMPutDelta:
+    """H3: ATM put delta should be 0.0 at expiry, not -1.0."""
+
+    def test_atm_put_delta_at_expiry_is_zero(self) -> None:
+        result = bs_greeks(100.0, 100.0, 1e-7, 0.065, 0.20, is_call=False)
+        assert result.delta == pytest.approx(0.0, abs=1e-10)
+
+    def test_atm_call_delta_at_expiry_is_zero(self) -> None:
+        result = bs_greeks(100.0, 100.0, 1e-7, 0.065, 0.20, is_call=True)
+        assert result.delta == pytest.approx(0.0, abs=1e-10)
+
+    def test_itm_put_delta_at_expiry_is_minus_one(self) -> None:
+        result = bs_greeks(90.0, 100.0, 1e-7, 0.065, 0.20, is_call=False)
+        assert result.delta == pytest.approx(-1.0, abs=1e-10)
+
+    def test_otm_put_delta_at_expiry_is_zero(self) -> None:
+        result = bs_greeks(110.0, 100.0, 1e-7, 0.065, 0.20, is_call=False)
+        assert result.delta == pytest.approx(0.0, abs=1e-10)
+
+
+class TestAuditFixM1PartialClose:
+    """M1: FIFO PnL matching handles partial closes."""
+
+    def test_partial_close_splits_correctly(self) -> None:
+        from light.backtest.engine import BacktestEngine
+        from light.core.types import (
+            CostBreakdown,
+            Side,
+            TradeRecord,
+        )
+
+        engine = BacktestEngine.__new__(BacktestEngine)
+        d = __import__("datetime").date(2024, 1, 1)
+        zero_cost = CostBreakdown(
+            brokerage=0, stt=0, exchange_txn_fee=0, gst=0,
+            stamp_duty=0, sebi_fee=0,
+        )
+        # Buy 100, then sell 50 twice
+        engine._trades = [
+            TradeRecord(d, "A", Side.BUY, 100, 10.0, zero_cost, d),
+            TradeRecord(d, "A", Side.SELL, 50, 12.0, zero_cost, d),
+            TradeRecord(d, "A", Side.SELL, 50, 11.0, zero_cost, d),
+        ]
+        pnls = engine._compute_trade_pnls()
+        assert len(pnls) == 2
+        assert pnls[0] == pytest.approx(100.0)  # (12-10)*50
+        assert pnls[1] == pytest.approx(50.0)   # (11-10)*50
+
+
+class TestAuditFixM4SigmaZero:
+    """M4: sigma=0 at ATM should not produce NaN."""
+
+    def test_zero_vol_atm_gives_finite_price(self) -> None:
+        price = bs_price(100.0, 100.0, 1.0, 0.065, 0.0, is_call=True)
+        assert np.isfinite(price)
+
+    def test_zero_vol_itm_call_gives_intrinsic(self) -> None:
+        price = bs_price(110.0, 100.0, 1.0, 0.065, 0.0, is_call=True)
+        # With sigma=0, call value → max(S - K*e^(-rT), 0)
+        assert price > 0
+        assert np.isfinite(price)

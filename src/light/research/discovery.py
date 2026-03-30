@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import Enum
@@ -214,23 +215,32 @@ PARAMETER_GRID: dict[str, list[int]] = {
 # ── Source Credibility Weights ───────────────────────────────────────────────
 
 SOURCE_WEIGHTS: dict[str, float] = {
-    "human": 25.0,
-    "postmortem_analyzer": 20.0,
-    "mutation_engine": 15.0,
-    "regime_detector": 15.0,
-    "anomaly_scanner": 10.0,
-    "llm_agent": 8.0,
-    "recombinator": 5.0,
+    "human": 1.0,
+    "postmortem_analyzer": 0.85,
+    "mutation_engine": 0.70,
+    "regime_detector": 0.70,
+    "anomaly_scanner": 0.50,
+    "llm_agent": 0.40,
+    "recombinator": 0.25,
 }
 
 MECHANISM_BONUS: dict[str, float] = {
-    "risk_premium": 10.0,
-    "structural": 10.0,
-    "behavioral": 10.0,
-    "microstructure": 5.0,
-    "flow": 5.0,
-    "statistical": 2.0,
-    "unknown": 0.0,
+    "risk_premium": 1.0,
+    "structural": 1.0,
+    "behavioral": 0.9,
+    "microstructure": 0.6,
+    "flow": 0.5,
+    "statistical": 0.2,
+    "unknown": 0.1,
+}
+
+_DIM_WEIGHTS: dict[str, float] = {
+    "source": 2.0,
+    "mechanism": 1.0,
+    "novelty": 3.0,
+    "parsimony": 2.0,
+    "cost_ok": 1.0,
+    "exploitation": 1.0,
 }
 
 
@@ -355,46 +365,54 @@ class HypothesisDiscoveryEngine:
     # ── Priority Ranking ─────────────────────────────────────────────────
 
     def compute_priority(self, manifest: dict[str, Any]) -> float:
-        """Compute priority score for a hypothesis.
+        """Compute priority score using weighted geometric mean.
 
-        Balances exploitation (mutations of winners) vs exploration (novel ideas).
+        All dimensions normalized to [0,1], then combined via geometric mean
+        so weakness in ANY dimension reduces the overall score (non-compensatory).
         """
-        score = 0.0
-
         source = manifest.get("source", manifest.get("author", "unknown"))
         if isinstance(source, dict):
             source = source.get("type", "unknown")
-        score += SOURCE_WEIGHTS.get(source, 0.0)
+        source_dim = max(SOURCE_WEIGHTS.get(source, 0.1), 0.01)
 
         mechanism = manifest.get("mechanism", "unknown")
-        score += MECHANISM_BONUS.get(mechanism, 0.0)
+        mechanism_dim = max(MECHANISM_BONUS.get(mechanism, 0.1), 0.01)
 
-        # Exploitation bonus for mutations of winners
+        novelty_dim = max(min(float(manifest.get("novelty_score", 0.5)), 1.0), 0.01)
+
+        n_params = float(manifest.get("n_parameters", 5))
+        parsimony_dim = max(min(1.0 - n_params / 20.0, 1.0), 0.01)
+
+        cost_dim = 1.0 if manifest.get("cost_feasible", True) else 0.1
+
+        # Exploitation dimension
+        exploit_dim = 0.5
         source_info = manifest.get("source", {})
         if isinstance(source_info, dict) and source_info.get("type") == "mutation":
             parent_status = source_info.get("parent_status", "")
             if parent_status in ("passed", "promoted_paper", "promoted_live"):
-                score += 30.0
+                exploit_dim = 1.0
             elif parent_status == "failed":
-                parent_sharpe = source_info.get("parent_sharpe", 0)
-                if parent_sharpe > 0.3:
-                    score += 20.0
+                parent_sharpe = float(source_info.get("parent_sharpe", 0))
+                exploit_dim = 0.8 if parent_sharpe > 0.3 else 0.3
 
-        # Novelty bonus
-        novelty = float(manifest.get("novelty_score", 0.5))
-        score += novelty * 15.0
+        dims = {
+            "source": source_dim,
+            "mechanism": mechanism_dim,
+            "novelty": novelty_dim,
+            "parsimony": parsimony_dim,
+            "cost_ok": cost_dim,
+            "exploitation": exploit_dim,
+        }
 
-        # Simplicity bonus
-        n_params = float(manifest.get("n_parameters", 5))
-        score += max(0.0, 10.0 - n_params)
+        # Weighted geometric mean: exp(sum(w_i * log(d_i)) / sum(w_i))
+        log_sum = sum(
+            _DIM_WEIGHTS[k] * math.log(v) for k, v in dims.items()
+        )
+        total_w = sum(_DIM_WEIGHTS.values())
+        geo_mean = math.exp(log_sum / total_w)
 
-        # Cost feasibility
-        if manifest.get("cost_feasible", True):
-            score += 5.0
-        else:
-            score -= 20.0
-
-        return round(score, 2)
+        return round(geo_mean * 100, 2)
 
     def rank_queue(self) -> list[dict[str, Any]]:
         """Rank all QUEUED hypotheses by priority score, highest first."""

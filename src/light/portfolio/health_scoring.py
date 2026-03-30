@@ -12,11 +12,24 @@ Produces a 0-100 composite score with per-dimension breakdown.
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass
 
 import numpy as np
 
 logger = logging.getLogger(__name__)
+
+
+def _sigmoid_score(
+    x: float, midpoint: float, steepness: float = 10.0,
+) -> float:
+    """Smooth S-curve mapping to [0, 100].
+
+    ``score = 100 / (1 + exp(-steepness * (x - midpoint)))``
+    """
+    z = steepness * (x - midpoint)
+    z = max(-50.0, min(50.0, z))
+    return 100.0 / (1.0 + math.exp(-z))
 
 
 @dataclass(frozen=True)
@@ -114,8 +127,14 @@ class HealthScorer:
         exe = self._score_execution(avg_slippage_bps, fill_rate)
         dimensions.append(exe)
 
-        # Weighted composite
-        composite = sum(d.score * d.weight for d in dimensions)
+        # Geometric mean composite (non-compensatory)
+        scores = [d.score for d in dimensions]
+        # Clamp minimum to 0.01 to avoid log(0)
+        clamped = [max(s, 0.01) for s in scores]
+        weights = [d.weight for d in dimensions]
+        log_sum = sum(w * math.log(s) for w, s in zip(weights, clamped, strict=True))
+        total_w = sum(weights)
+        composite = math.exp(log_sum / total_w) if total_w > 0 else 0.0
         composite = max(0.0, min(100.0, composite))
 
         # Status
@@ -150,17 +169,8 @@ class HealthScorer:
         std = float(np.std(arr))
         sharpe = 0.0 if std == 0 else float(np.mean(arr)) / std * np.sqrt(252)
 
-        # Map Sharpe to 0-100 score
-        # 0 Sharpe → 25, target Sharpe → 75, max → 100
-        if sharpe <= 0:
-            raw_score = max(0.0, 25.0 + sharpe * 25.0)
-        elif sharpe <= cfg.target_sharpe:
-            raw_score = 25.0 + (sharpe / cfg.target_sharpe) * 50.0
-        else:
-            extra = (sharpe - cfg.target_sharpe) / (
-                cfg.max_sharpe_score - cfg.target_sharpe
-            )
-            raw_score = 75.0 + min(extra, 1.0) * 25.0
+        # Sigmoid: midpoint at target_sharpe, steepness=5
+        raw_score = _sigmoid_score(sharpe, cfg.target_sharpe, steepness=5.0)
 
         return HealthDimension(
             name="performance",
@@ -186,14 +196,10 @@ class HealthScorer:
         arr = np.array(daily_returns, dtype=np.float64)
         vol = float(np.std(arr)) * np.sqrt(252)
 
-        # Drawdown score: 0% DD → 100, max_acceptable → 50, 2x max → 0
+        # Sigmoid: midpoint at max_acceptable, inverted (lower is better)
         dd_abs = abs(max_drawdown)
-        dd_ratio = dd_abs / cfg.max_acceptable_drawdown
-        dd_score = max(0.0, 100.0 - dd_ratio * 50.0)
-
-        # Volatility score: 0 vol → 100, max_acceptable → 50, 2x → 0
-        vol_ratio = vol / cfg.max_acceptable_volatility
-        vol_score = max(0.0, 100.0 - vol_ratio * 50.0)
+        dd_score = _sigmoid_score(-dd_abs, -cfg.max_acceptable_drawdown, steepness=20.0)
+        vol_score = _sigmoid_score(-vol, -cfg.max_acceptable_volatility, steepness=20.0)
 
         combined = (dd_score + vol_score) / 2.0
 
@@ -259,12 +265,15 @@ class HealthScorer:
         """Score based on execution quality."""
         cfg = self.config
 
-        # Slippage score: 0 bps → 100, max → 50, 2x max → 0
-        slip_ratio = avg_slippage_bps / cfg.max_acceptable_slippage_bps
-        slip_score = max(0.0, 100.0 - slip_ratio * 50.0)
+        # Sigmoid: midpoint at max_acceptable, inverted (lower is better)
+        slip_score = _sigmoid_score(
+            -avg_slippage_bps,
+            -cfg.max_acceptable_slippage_bps,
+            steepness=0.5,
+        )
 
-        # Fill rate score: 100% → 100, 90% → 50, 80% → 0
-        fill_score = max(0.0, (fill_rate - 0.8) / 0.2 * 100.0)
+        # Fill rate sigmoid: midpoint at 0.95
+        fill_score = _sigmoid_score(fill_rate, 0.95, steepness=50.0)
 
         combined = (slip_score + fill_score) / 2.0
 

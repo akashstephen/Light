@@ -493,22 +493,53 @@ class StrategyCemetery:
         entry: dict[str, Any],
         current: dict[str, Any],
     ) -> float:
-        base = 0.3
-        bonus_per_condition = 0.2
-        confidence = base + bonus_per_condition * len(met_conditions)
+        """Bayesian resurrection confidence.
 
-        # Penalty for prior failed attempts
+        Uses death-category-specific base rates as prior, then updates
+        with likelihood ratios for each met condition.
+        """
+        base_rates: dict[str, float] = {
+            "COST_KILLED": 0.40,
+            "REGIME_DEPENDENT": 0.30,
+            "CROWDED_OUT": 0.25,
+            "CAPACITY_LIMITED": 0.20,
+            "OVERFITTING": 0.05,
+            "STRUCTURAL_CHANGE": 0.10,
+            "DATA_QUALITY": 0.15,
+            "INSUFFICIENT_LIQUIDITY": 0.15,
+            "OPERATIONAL_FAIL": 0.20,
+            "PERMANENTLY_DEAD": 0.01,
+        }
+        condition_lr: dict[str, float] = {
+            "cost_reduction": 3.0,
+            "regime_return": 2.5,
+            "correlation_change": 2.0,
+            "volatility_change": 1.5,
+            "liquidity_improvement": 2.0,
+            "data_quality_improvement": 1.8,
+        }
+
+        death_cat = entry.get("death_reason", {}).get("category", "")
+        prior = base_rates.get(death_cat, 0.15)
+        odds = prior / (1.0 - prior)
+
+        for cond in met_conditions:
+            lr = condition_lr.get(cond, 1.2)
+            odds *= lr
+
+        # Penalty for failed resurrection attempts
         attempts = entry.get("resurrection_attempts", 0)
-        confidence -= 0.1 * attempts
+        odds *= 0.7 ** attempts
 
-        # Bonus for strong gross metrics
+        # Sharpe evidence as likelihood ratio
         metrics = entry.get("metrics_at_death", {})
-        gross_sharpe = metrics.get("gross_sharpe", 0)
+        gross_sharpe = float(metrics.get("gross_sharpe", 0))
         if gross_sharpe > 1.0:
-            confidence += 0.15
+            odds *= 2.0
         elif gross_sharpe > 0.5:
-            confidence += 0.05
+            odds *= 1.3
 
+        confidence = odds / (1.0 + odds)
         return float(max(0.0, min(1.0, confidence)))
 
     def _generate_recommendations(

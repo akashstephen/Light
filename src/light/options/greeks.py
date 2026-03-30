@@ -158,6 +158,7 @@ def bs_greeks(
     t_safe = np.maximum(t_a, _MIN_T)
     near_expiry = t_a < _MIN_T_GREEKS
     sqrt_t = np.sqrt(t_safe)
+    sig_safe = np.maximum(sig_a, 1e-12)
     d1, d2 = _d1d2(s_a, k_a, t_safe, r_a, sig_a, q_a)
     nd1 = _norm_cdf(d1)
     nd2 = _norm_cdf(d2)
@@ -177,11 +178,11 @@ def bs_greeks(
     put_delta = -dq * _norm_cdf(-d1)
     delta = np.where(is_call_arr, call_delta, put_delta)
 
-    # Gamma (same for calls and puts)
-    gamma = dq * phi_d1 / (s_a * sig_a * sqrt_t)
+    # Gamma (same for calls and puts) — use sig_safe consistent with _d1d2
+    gamma = dq * phi_d1 / (s_a * sig_safe * sqrt_t)
 
-    # Theta (per calendar day = annual theta / 365)
-    common_theta = -dq * s_a * phi_d1 * sig_a / (2.0 * sqrt_t)
+    # Theta (per calendar day = annual theta / 365) — use sig_safe consistent with _d1d2
+    common_theta = -dq * s_a * phi_d1 * sig_safe / (2.0 * sqrt_t)
     call_theta = (
         common_theta
         + q_a * s_a * dq * nd1

@@ -9,10 +9,14 @@ Architecture reference: Section 13.2 — Online Cost Calibrator.
 
 from __future__ import annotations
 
+import logging
 import math
+import statistics
 from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING
+
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -164,7 +168,8 @@ class _BucketModel:
             return 0.0
         n = self.n_observations
         denom = n * self._sum_xx - self._sum_x**2
-        if abs(denom) < 1e-12:
+        scale = n * self._sum_xx if self._sum_xx > 0 else 1.0
+        if abs(denom) < 1e-10 * scale:
             return 0.0
         return (n * self._sum_xy - self._sum_x * self._sum_y) / denom
 
@@ -256,6 +261,24 @@ class OnlineCostCalibrator:
 
         actual_slippage = self._compute_slippage_bps(obs)
         alpha = self._alpha
+
+        # MAD outlier filter — reject extreme slippage (Leys et al. 2013)
+        if model.n_observations >= 5:
+            recent = [
+                self._compute_slippage_bps(o)
+                for o in self._observations[-20:]
+                if (o.instrument, o.time_bucket) == key
+            ]
+            if len(recent) >= 5:
+                med = statistics.median(recent)
+                mad = statistics.median([abs(x - med) for x in recent])
+                if mad > 0 and abs(actual_slippage - med) > 3 * 1.4826 * mad:
+                    logger.warning(
+                        "Outlier slippage %.1f bps rejected for %s (MAD filter)",
+                        actual_slippage,
+                        obs.instrument,
+                    )
+                    return
 
         if model.n_observations == 0:
             model.spread_bps = obs.quoted_spread_bps

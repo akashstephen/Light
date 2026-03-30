@@ -411,7 +411,7 @@ class BacktestEngine:
             [e for _, e in self._equity_curve], dtype=np.float64
         )
         peak = np.maximum.accumulate(equities)
-        drawdowns = (equities - peak) / peak
+        drawdowns = np.where(peak > 0, (equities - peak) / peak, 0.0)
         max_drawdown = float(np.min(drawdowns))
 
         # Trade-level metrics
@@ -427,7 +427,7 @@ class BacktestEngine:
             gross_profit = sum(wins) if wins else 0.0
             gross_loss = abs(sum(losses)) if losses else 0.0
             profit_factor = (
-                gross_profit / gross_loss if gross_loss > 0 else float("inf")
+                gross_profit / gross_loss if gross_loss > 0 else 999.0
             )
             avg_trade_pnl = sum(trade_pnls) / len(trade_pnls)
         else:

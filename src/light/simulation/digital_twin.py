@@ -82,13 +82,13 @@ class FillModel:
                 partial_fill_ratio=fill_ratio,
             )
 
-        # Limit order: check if bar range touches limit
+        # Limit order: check if bar range touches limit — fill at limit price
         if is_buy:
             touched = bar_low <= limit_price
-            fill_price = min(limit_price, bar_close) + half_spread
+            fill_price = limit_price
         else:
             touched = bar_high >= limit_price
-            fill_price = max(limit_price, bar_close) - half_spread
+            fill_price = limit_price
 
         if not touched:
             return FillResult(filled=False, fill_price=0.0, slippage=0.0, partial_fill_ratio=0.0)
@@ -251,6 +251,9 @@ class MonteCarloEngine:
         mu = cfg.annual_drift - jump_compensation
 
         paths = np.zeros((n_paths, n_bars + 1), dtype=np.float64)
+        if spot <= 0:
+            msg = f"Spot price must be positive, got {spot}"
+            raise ValueError(msg)
         paths[:, 0] = spot
 
         for step in range(n_bars):

@@ -124,10 +124,10 @@ class TestComputePositionScalar:
     def test_empty_returns_returns_one(self, targeter: VolatilityTargeter) -> None:
         assert targeter.compute_position_scalar([]) == 1.0
 
-    def test_zero_vol_returns_max_leverage(self) -> None:
+    def test_zero_vol_returns_one(self) -> None:
         vt = VolatilityTargeter(target_vol=0.12, lookback=3, max_leverage=2.0)
         rets = _constant_returns(0.0, 3)
-        assert vt.compute_position_scalar(rets) == 2.0
+        assert vt.compute_position_scalar(rets) == 1.0
 
 
 # ── TestScaleQuantity ────────────────────────────────────────────────────────

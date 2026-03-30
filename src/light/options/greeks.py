@@ -55,6 +55,7 @@ class PortfolioGreeks:
 
 _SQRT_2PI = math.sqrt(2.0 * math.pi)
 _MIN_T = 1e-10  # avoid division by zero near expiry
+_MIN_T_GREEKS = 1.0 / (252 * 390)  # ~1 minute — below this, Greeks are NaN
 
 
 def _ensure_array(x: float | NDArray[np.float64]) -> NDArray[np.float64]:
@@ -152,6 +153,7 @@ def bs_greeks(
         _ensure_array(x) for x in (s, k, t, r, sigma, q)
     )
     t_safe = np.maximum(t_a, _MIN_T)
+    near_expiry = t_a < _MIN_T_GREEKS
     sqrt_t = np.sqrt(t_safe)
     d1, d2 = _d1d2(s_a, k_a, t_safe, r_a, sig_a, q_a)
     nd1 = _norm_cdf(d1)
@@ -198,6 +200,19 @@ def bs_greeks(
     put_rho = -k_a * t_safe * df * _norm_cdf(-d2) / 100.0
     rho = np.where(is_call_arr, call_rho, put_rho)
 
+    # Near-expiry: gamma/vega/theta unreliable, delta → intrinsic
+    if np.any(near_expiry):
+        itm_call = s_a > k_a
+        intrinsic_delta = np.where(
+            is_call_arr,
+            np.where(itm_call, 1.0, 0.0),
+            np.where(~itm_call, -1.0, 0.0),
+        )
+        delta = np.where(near_expiry, intrinsic_delta, delta)
+        gamma = np.where(near_expiry, np.nan, gamma)
+        theta = np.where(near_expiry, np.nan, theta)
+        vega = np.where(near_expiry, np.nan, vega)
+
     return GreeksResult(
         price=price,
         delta=delta,
@@ -216,6 +231,7 @@ _IV_MAX_ITER = 100
 _IV_TOL = 1e-8
 _IV_LOWER = 1e-6
 _IV_UPPER = 5.0  # 500% vol cap
+_ARB_PRICE_TOL = 0.01  # 1 paisa — minimum meaningful price for INR options
 
 
 def implied_volatility(
@@ -239,6 +255,9 @@ def implied_volatility(
     is_call_arr = np.atleast_1d(np.asarray(is_call))
     t_safe = np.maximum(t_a, _MIN_T)
 
+    # Invalid market prices — no valid IV exists for non-positive prices
+    invalid_price = mkt <= 0
+
     # Intrinsic value check — negative time value means no valid IV
     df = np.exp(-r_a * t_safe)
     dq = np.exp(-q_a * t_safe)
@@ -247,8 +266,8 @@ def implied_volatility(
         np.maximum(s_a * dq - k_a * df, 0.0),
         np.maximum(k_a * df - s_a * dq, 0.0),
     )
-    # Market price below intrinsic → arbitrage violation
-    arb_violation = mkt < intrinsic - _IV_TOL
+    # Market price below intrinsic → arbitrage violation (1 paisa tolerance)
+    arb_violation = mkt < intrinsic - _ARB_PRICE_TOL
 
     # Initial guess: Brenner-Subrahmanyam approximation, clamped
     sigma = np.sqrt(2.0 * np.pi / t_safe) * mkt / s_a
@@ -288,10 +307,10 @@ def implied_volatility(
         )
         sigma = np.clip(sigma, _IV_LOWER, _IV_UPPER)
 
-    # Mark non-converged or arbitrage-violating as NaN
+    # Mark non-converged, arbitrage-violating, or invalid-price as NaN
     final_price = bs_price(s_a, k_a, t_safe, r_a, sigma, is_call_arr, q_a)
     not_converged = np.abs(final_price - mkt) > _IV_TOL * 100
-    sigma = np.where(not_converged | arb_violation, np.nan, sigma)
+    sigma = np.where(not_converged | arb_violation | invalid_price, np.nan, sigma)
 
     return sigma
 

@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from datetime import date
+
     from light.core.types import Order, PortfolioState
 
 
@@ -37,6 +39,7 @@ class RiskGateway:
         self._daily_order_count: int = 0
         self._daily_turnover: float = 0.0
         self._blocked_symbols: set[str] = set()
+        self._last_reset_date: date | None = None
 
     @property
     def limits(self) -> RiskLimits:
@@ -44,8 +47,16 @@ class RiskGateway:
 
     # ── Public API ───────────────────────────────────────────────────────
 
-    def check_order(self, order: Order, portfolio: PortfolioState) -> RiskCheckResult:
+    def check_order(
+        self,
+        order: Order,
+        portfolio: PortfolioState,
+        current_date: date | None = None,
+    ) -> RiskCheckResult:
         """Run all risk checks and return a pass/fail result with reasons."""
+        if current_date is not None:
+            self._maybe_reset_daily(current_date)
+
         reasons: list[str] = []
 
         self._check_blocked_symbol(order, reasons)
@@ -78,6 +89,13 @@ class RiskGateway:
         """Reset counters at the start of each trading day."""
         self._daily_order_count = 0
         self._daily_turnover = 0.0
+
+    def _maybe_reset_daily(self, current_date: date) -> None:
+        """Auto-reset daily counters on date change."""
+        if self._last_reset_date is None or current_date > self._last_reset_date:
+            self._daily_order_count = 0
+            self._daily_turnover = 0.0
+            self._last_reset_date = current_date
 
     def get_risk_report(self) -> dict[str, Any]:
         """Return a summary of the current risk state."""
@@ -180,4 +198,8 @@ def _estimate_order_value(order: Order, portfolio: PortfolioState) -> float:
         if pos.symbol == order.symbol:
             return order.quantity * pos.current_price
 
-    return 0.0
+    msg = (
+        f"Cannot estimate order value for {order.symbol}: "
+        f"no limit price and no existing position"
+    )
+    raise ValueError(msg)

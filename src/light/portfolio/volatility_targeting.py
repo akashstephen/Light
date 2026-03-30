@@ -98,7 +98,7 @@ class VolatilityTargeter:
 
         rvol = self.realized_volatility(returns, annualize=True)
         if rvol <= 0:
-            return self._max_leverage
+            return 1.0  # no scaling when vol is unmeasurable
 
         raw = self._target_vol / rvol
         return min(raw, self._max_leverage)
@@ -115,4 +115,4 @@ class VolatilityTargeter:
         """
         scalar = self.compute_position_scalar(returns)
         scaled = base_quantity * scalar
-        return max(0, int(scaled))
+        return max(0, round(scaled))

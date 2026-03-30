@@ -303,14 +303,14 @@ class TestRiskReport:
 
 
 class TestEdgeCases:
-    def test_order_with_no_price_info_uses_zero_value(self) -> None:
+    def test_order_with_no_price_info_raises_value_error(self) -> None:
         gw = RiskGateway()
         order = Order(
             symbol="UNKNOWN", side=Side.BUY, quantity=10, limit_price=None
         )
         portfolio = _make_portfolio()
-        result = gw.check_order(order, portfolio)
-        assert result.passed is True
+        with pytest.raises(ValueError, match="Cannot estimate order value"):
+            gw.check_order(order, portfolio)
 
     def test_multiple_failures_reported(self) -> None:
         limits = RiskLimits(

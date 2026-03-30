@@ -7,6 +7,7 @@ snapshots, and detects surface dislocations via fit residuals.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -114,6 +115,14 @@ def fit_svi(
                 a_val, b_val = float(result[0]), float(result[1])
                 if b_val < 0:
                     continue  # SVI requires b >= 0
+                if abs(float(rho)) >= 1:
+                    continue
+                if sigma_val <= 0:
+                    continue
+                # Gatheral-Jacquier (2014): min total variance non-negative
+                min_total_var = a_val + b_val * sigma_val * math.sqrt(1 - float(rho) ** 2)
+                if min_total_var < 0:
+                    continue
 
                 params = SVIParams(a=a_val, b=b_val, rho=float(rho), m=m, sigma=sigma_val)
                 fitted = params.total_variance(log_moneyness)
@@ -326,11 +335,13 @@ def detect_dislocations(
         if len(sl.residuals) < 3:
             continue
 
-        std = float(np.std(sl.residuals))
-        if std < 1e-8:
+        # MAD-based robust z-scores (Leys et al. 2013)
+        med = float(np.median(sl.residuals))
+        mad = float(np.median(np.abs(sl.residuals - med)))
+        if mad < 1e-8:
             continue
-
-        z_scores = sl.residuals / std
+        sigma_robust = 1.4826 * mad
+        z_scores = (sl.residuals - med) / sigma_robust
         for i, z in enumerate(z_scores):
             if abs(float(z)) >= threshold_z:
                 dislocations.append(

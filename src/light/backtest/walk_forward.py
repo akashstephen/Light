@@ -12,10 +12,13 @@ Key design:
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import numpy as np
+from scipy.stats import bootstrap as scipy_bootstrap  # type: ignore[import-untyped]
+from scipy.stats import norm
 
 from light.core.errors import BacktestError
 
@@ -296,23 +299,106 @@ class WalkForwardAnalyzer:
         n_samples: int,
         confidence: float,
     ) -> tuple[float, float]:
-        """Compute bootstrap confidence interval for the mean."""
+        """Compute BCa bootstrap confidence interval for the mean.
+
+        Uses scipy.stats.bootstrap with bias-corrected and accelerated
+        method (Efron, 1987) for better coverage with skewed data.
+        """
         if len(values) < 2:
-            return (float(values[0]) if values else 0.0, float(values[0]) if values else 0.0)
+            v = float(values[0]) if values else 0.0
+            return (v, v)
 
-        rng = np.random.default_rng(42)
         arr = np.array(values, dtype=np.float64)
-        boot_means = np.array(
-            [
-                float(np.mean(rng.choice(arr, size=len(arr), replace=True)))
-                for _ in range(n_samples)
-            ]
-        )
 
-        alpha = (1 - confidence) / 2
-        lower = float(np.percentile(boot_means, alpha * 100))
-        upper = float(np.percentile(boot_means, (1 - alpha) * 100))
-        return (lower, upper)
+        try:
+            result = scipy_bootstrap(
+                data=(arr,),
+                statistic=lambda x, axis: np.mean(x, axis=axis),
+                method="BCa",
+                confidence_level=confidence,
+                n_resamples=n_samples,
+                random_state=np.random.default_rng(42),
+            )
+            return (
+                float(result.confidence_interval.low),
+                float(result.confidence_interval.high),
+            )
+        except Exception:
+            # Fallback to percentile if BCa fails (e.g. degenerate data)
+            rng = np.random.default_rng(42)
+            boot_means = np.array(
+                [
+                    float(np.mean(rng.choice(arr, size=len(arr), replace=True)))
+                    for _ in range(n_samples)
+                ]
+            )
+            alpha = (1 - confidence) / 2
+            lower = float(np.percentile(boot_means, alpha * 100))
+            upper = float(np.percentile(boot_means, (1 - alpha) * 100))
+            return (lower, upper)
+
+
+def deflated_sharpe_ratio(
+    observed_sr: float,
+    n_strategies_tested: int,
+    n_observations: int,
+    skewness: float = 0.0,
+    kurtosis: float = 3.0,
+) -> float:
+    """Probability that observed Sharpe exceeds what noise would produce.
+
+    Implements Harvey-Liu-Zhu (2016) and Bailey-Lopez de Prado (2014).
+
+    DSR = Phi((SR_obs - SR*) / sigma_SR)
+
+    where SR* is the expected maximum Sharpe from *n_strategies_tested*
+    strategies of pure noise.
+
+    Parameters
+    ----------
+    observed_sr : annualized Sharpe ratio
+    n_strategies_tested : total number of strategies tried (including failures)
+    n_observations : number of return observations used
+    skewness : return distribution skewness (0 for normal)
+    kurtosis : return distribution kurtosis (3 for normal)
+
+    Returns
+    -------
+    Probability in [0, 1]. Values > 0.95 are considered significant.
+    """
+    if n_strategies_tested < 1 or n_observations < 2:
+        return 0.0
+
+    emc = 0.5772156649  # Euler-Mascheroni constant
+    n = max(n_strategies_tested, 1)
+
+    # Expected maximum Sharpe from n strategies of noise
+    if n == 1:
+        sr_star = 0.0
+    else:
+        q1 = float(norm.ppf(1.0 - 1.0 / n))
+        q2 = float(norm.ppf(1.0 - 1.0 / (n * math.e)))
+        sr_star = (1 - emc) * q1 + emc * q2
+
+    # Standard error of Sharpe ratio (Lo, 2002)
+    sr2 = observed_sr ** 2
+    var_sr = (
+        1.0
+        + 0.5 * sr2
+        - skewness * observed_sr
+        + ((kurtosis - 3) / 4.0) * sr2
+    ) / n_observations
+
+    if var_sr <= 0:
+        return 0.0
+
+    sigma_sr = math.sqrt(var_sr)
+
+    if sigma_sr < 1e-12:
+        return 1.0 if observed_sr > sr_star else 0.0
+
+    dsr = float(norm.cdf((observed_sr - sr_star) / sigma_sr))
+    return dsr
 
 
 # Type alias for strategy factory

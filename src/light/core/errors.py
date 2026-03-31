@@ -28,6 +28,14 @@ class SymbolNotFoundError(DataError):
     """Symbol not found in the symbol master."""
 
 
+class CorporateActionError(DataError):
+    """Error in corporate action parsing or adjustment logic."""
+
+
+class UnsupportedCorporateActionError(CorporateActionError):
+    """Corporate action type is not supported by the current adjustment logic."""
+
+
 # ── Cost Layer ───────────────────────────────────────────────────────────────
 
 

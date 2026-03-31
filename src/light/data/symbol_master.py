@@ -15,7 +15,10 @@ from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from light.core.errors import SymbolNotFoundError
+from light.core.errors import (
+    SymbolNotFoundError,
+    UnsupportedCorporateActionError,
+)
 from light.core.types import Symbol
 
 if TYPE_CHECKING:
@@ -25,6 +28,10 @@ if TYPE_CHECKING:
     import pandas as pd
 
 logger = logging.getLogger(__name__)
+
+DEFAULT_ADJUSTMENT_DIRNAME = "adjustment_factors"
+LEGACY_ADJUSTMENT_DIRNAME = "adjustments"
+SUPPORTED_FACTOR_ACTIONS = frozenset({"SPLIT", "BONUS"})
 
 
 class SymbolMaster:
@@ -190,6 +197,28 @@ class SymbolMaster:
 
         return self._apply_adjustments(raw, factors)
 
+    def get_adjustment_factors(
+        self,
+        symbol: str,
+        adjustment_dir: Path | str | None = None,
+    ) -> pd.DataFrame:
+        """Return saved adjustment factors for a symbol.
+
+        If no factor file exists, returns an empty DataFrame with columns
+        ``date`` and ``factor``.
+        """
+        import pandas as pd
+
+        sym = self.lookup(symbol)
+        adj_dir = self._resolve_adjustment_dir(adjustment_dir)
+        if adj_dir is None:
+            return pd.DataFrame(columns=["date", "factor"])
+
+        factors = self._load_adjustment_factors(sym.isin, adj_dir)
+        if factors is None:
+            return pd.DataFrame(columns=["date", "factor"])
+        return factors
+
     def all_symbols(self, as_of: date | None = None) -> list[Symbol]:
         """All symbols, optionally filtered to those active on as_of."""
         if as_of is None:
@@ -220,8 +249,86 @@ class SymbolMaster:
         adj_dir = Path(adjustment_dir)
         adj_dir.mkdir(parents=True, exist_ok=True)
         path = adj_dir / f"{isin}.parquet"
-        factors.to_parquet(path, index=False)
+        prepared = self._prepare_factor_frame(factors)
+        prepared.to_parquet(path, index=False)
         return path
+
+    @staticmethod
+    def build_adjustment_factors(
+        actions: pd.DataFrame,
+        trading_dates: pd.Series | list[date],
+    ) -> pd.DataFrame:
+        """Build backward adjustment factors from corporate action records.
+
+        Supported action types:
+        - ``SPLIT``
+        - ``BONUS``
+
+        The input DataFrame must contain:
+        - ``ex_date``: effective date of the action
+        - ``action_type``: split/bonus/etc
+        - ``pre_event_shares``: number of shares before the action
+        - ``post_event_shares``: number of shares after the action
+
+        Unsupported actions raise ``UnsupportedCorporateActionError`` so the
+        caller does not silently compute an invalid adjusted series.
+        """
+        import pandas as pd
+
+        required = {
+            "ex_date",
+            "action_type",
+            "pre_event_shares",
+            "post_event_shares",
+        }
+        missing = sorted(required - set(actions.columns))
+        if missing:
+            msg = (
+                "Corporate action records missing required columns: "
+                + ", ".join(missing)
+            )
+            raise ValueError(msg)
+
+        index = pd.to_datetime(pd.Series(trading_dates)).sort_values()
+        index = index.drop_duplicates().reset_index(drop=True)
+        if index.empty:
+            return pd.DataFrame(columns=["date", "factor"])
+
+        factor_series = pd.Series(1.0, index=index)
+
+        normalized = actions.copy()
+        normalized["ex_date"] = pd.to_datetime(normalized["ex_date"])
+        normalized["action_type"] = (
+            normalized["action_type"].astype(str).str.upper().str.strip()
+        )
+        normalized = normalized.sort_values("ex_date").reset_index(drop=True)
+
+        for row in normalized.to_dict(orient="records"):
+            action_type = str(row["action_type"])
+            if action_type not in SUPPORTED_FACTOR_ACTIONS:
+                msg = (
+                    f"Unsupported corporate action type: {action_type}. "
+                    "Only SPLIT and BONUS are currently supported for "
+                    "automatic factor building."
+                )
+                raise UnsupportedCorporateActionError(msg)
+
+            pre_event = float(row["pre_event_shares"])
+            post_event = float(row["post_event_shares"])
+            ex_date = pd.Timestamp(row["ex_date"])
+            if pre_event <= 0 or post_event <= 0:
+                msg = (
+                    f"Corporate action ratios must be positive for "
+                    f"{action_type} on {ex_date.date()}"
+                )
+                raise ValueError(msg)
+
+            ratio = pre_event / post_event
+            factor_series.loc[factor_series.index < ex_date] *= ratio
+
+        return pd.DataFrame(
+            {"date": factor_series.index, "factor": factor_series.to_numpy()}
+        )
 
     def _load_adjustment_factors(
         self, isin: str, adjustment_dir: Path
@@ -232,7 +339,7 @@ class SymbolMaster:
         path = adjustment_dir / f"{isin}.parquet"
         if not path.exists():
             return None
-        return pd.read_parquet(path)
+        return self._prepare_factor_frame(pd.read_parquet(path))
 
     @staticmethod
     def _apply_adjustments(
@@ -253,9 +360,13 @@ class SymbolMaster:
         factors = factors.copy()
         factors["date"] = pd.to_datetime(factors["date"])
 
-        # Merge factors
+        # Merge sparse or dense factor history into the requested date range.
+        df = df.sort_values("date").reset_index(drop=True)
+        factors = factors.sort_values("date").drop_duplicates(
+            subset=["date"], keep="last"
+        )
         df = df.merge(factors[["date", "factor"]], on="date", how="left")
-        df["factor"] = df["factor"].ffill().fillna(1.0)
+        df["factor"] = df["factor"].ffill().bfill().fillna(1.0)
 
         # Apply to price columns
         for col in ["open", "high", "low", "close"]:
@@ -265,7 +376,47 @@ class SymbolMaster:
         df["volume"] = (df["volume"] / df["factor"]).astype(int)
 
         # Set adjusted_close
-        df["adjusted_close"] = df["close"]
+        base_close = (
+            df["adjusted_close"] if "adjusted_close" in df.columns else df["close"]
+        )
+        df["adjusted_close"] = base_close * df["factor"]
 
         df = df.drop(columns=["factor"])
         return df
+
+    @staticmethod
+    def _prepare_factor_frame(factors: pd.DataFrame) -> pd.DataFrame:
+        """Validate and normalize an adjustment-factor DataFrame."""
+        import pandas as pd
+
+        required = {"date", "factor"}
+        missing = sorted(required - set(factors.columns))
+        if missing:
+            msg = (
+                "Adjustment factors missing required columns: "
+                + ", ".join(missing)
+            )
+            raise ValueError(msg)
+
+        prepared = factors.copy()
+        prepared["date"] = pd.to_datetime(prepared["date"])
+        prepared["factor"] = prepared["factor"].astype(float)
+        if (prepared["factor"] <= 0).any():
+            msg = "Adjustment factors must be strictly positive"
+            raise ValueError(msg)
+
+        return prepared.sort_values("date").drop_duplicates(
+            subset=["date"], keep="last"
+        )
+
+    @staticmethod
+    def _resolve_adjustment_dir(
+        adjustment_dir: Path | str | None,
+    ) -> Path | None:
+        """Normalize adjustment directory input.
+
+        ``None`` means no factor store is configured.
+        """
+        if adjustment_dir is None:
+            return None
+        return Path(adjustment_dir)

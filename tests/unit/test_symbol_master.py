@@ -9,7 +9,10 @@ from typing import TYPE_CHECKING
 import pandas as pd
 import pytest
 
-from light.core.errors import SymbolNotFoundError
+from light.core.errors import (
+    SymbolNotFoundError,
+    UnsupportedCorporateActionError,
+)
 from light.core.types import Symbol
 from light.data.symbol_master import SymbolMaster
 
@@ -317,3 +320,46 @@ class TestAdjustments:
 
         # Should return raw data unmodified
         assert result.iloc[0]["close"] == pytest.approx(2510.0)
+
+    def test_build_adjustment_factors_supports_split_and_bonus(
+        self,
+    ) -> None:
+        factors = SymbolMaster.build_adjustment_factors(
+            pd.DataFrame(
+                {
+                    "ex_date": [date(2024, 6, 1), date(2024, 8, 1)],
+                    "action_type": ["SPLIT", "BONUS"],
+                    "pre_event_shares": [1.0, 1.0],
+                    "post_event_shares": [2.0, 2.0],
+                }
+            ),
+            trading_dates=[
+                date(2024, 5, 30),
+                date(2024, 5, 31),
+                date(2024, 6, 1),
+                date(2024, 8, 1),
+            ],
+        )
+
+        assert factors["factor"].tolist() == pytest.approx(
+            [0.25, 0.25, 0.5, 1.0]
+        )
+
+    def test_build_adjustment_factors_rejects_unsupported_actions(
+        self,
+    ) -> None:
+        with pytest.raises(
+            UnsupportedCorporateActionError,
+            match="DIVIDEND",
+        ):
+            SymbolMaster.build_adjustment_factors(
+                pd.DataFrame(
+                    {
+                        "ex_date": [date(2024, 6, 1)],
+                        "action_type": ["DIVIDEND"],
+                        "pre_event_shares": [1.0],
+                        "post_event_shares": [1.0],
+                    }
+                ),
+                trading_dates=[date(2024, 5, 31), date(2024, 6, 1)],
+            )

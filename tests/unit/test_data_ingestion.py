@@ -13,13 +13,14 @@ import pyarrow.parquet as pq
 import pytest
 
 from light.core.errors import DataNotFoundError
-from light.core.types import IngestionResult, QCReport
+from light.core.types import IngestionResult, QCReport, Symbol
 from light.data.ingester import (
     OHLCV_SCHEMA,
     BhavcopyDownloader,
     DataIngester,
 )
 from light.data.store import DataStore
+from light.data.symbol_master import SymbolMaster
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -182,6 +183,91 @@ class TestDataStoreGetOHLCV:
             adjusted=False,
         )
         assert "adjusted_close" not in df.columns
+
+    def test_applies_factor_backed_adjustments_when_configured(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        clean_dir = tmp_path / "clean"
+        ohlcv_dir = clean_dir / "ohlcv" / "equity"
+        ohlcv_dir.mkdir(parents=True)
+
+        records = [
+            {
+                "symbol": "RELIANCE",
+                "date": date(2024, 5, 30),
+                "open": 2000.0,
+                "high": 2050.0,
+                "low": 1980.0,
+                "close": 2010.0,
+                "volume": 1_000_000,
+                "adjusted_close": 2010.0,
+            },
+            {
+                "symbol": "RELIANCE",
+                "date": date(2024, 5, 31),
+                "open": 2020.0,
+                "high": 2060.0,
+                "low": 2000.0,
+                "close": 2040.0,
+                "volume": 1_100_000,
+                "adjusted_close": 2040.0,
+            },
+            {
+                "symbol": "RELIANCE",
+                "date": date(2024, 6, 1),
+                "open": 1010.0,
+                "high": 1030.0,
+                "low": 990.0,
+                "close": 1020.0,
+                "volume": 2_200_000,
+                "adjusted_close": 1020.0,
+            },
+        ]
+        _make_ohlcv_parquet(ohlcv_dir / "2024.parquet", records)
+
+        master = SymbolMaster(tmp_path / "symbol_master.json")
+        master.add_symbol(
+            Symbol(
+                nse_symbol="RELIANCE",
+                isin="INE002A01018",
+                name="Reliance Industries Limited",
+            )
+        )
+
+        adj_dir = clean_dir / "adjustment_factors"
+        factors = SymbolMaster.build_adjustment_factors(
+            pd.DataFrame(
+                {
+                    "ex_date": [date(2024, 6, 1)],
+                    "action_type": ["SPLIT"],
+                    "pre_event_shares": [1.0],
+                    "post_event_shares": [2.0],
+                }
+            ),
+            trading_dates=[r["date"] for r in records],
+        )
+        master.save_adjustment_factors("INE002A01018", factors, adj_dir)
+
+        store = DataStore(
+            clean_dir,
+            symbol_master=master,
+            adjustment_dir=adj_dir,
+        )
+        df = store.get_ohlcv(
+            ["RELIANCE"],
+            date(2024, 5, 30),
+            date(2024, 6, 1),
+            adjusted=True,
+        )
+        store.close()
+
+        assert df.iloc[0]["close"] == pytest.approx(1005.0)
+        assert df.iloc[1]["close"] == pytest.approx(1020.0)
+        assert df.iloc[2]["close"] == pytest.approx(1020.0)
+        assert df.iloc[0]["volume"] == 2_000_000
+        assert df.iloc[2]["volume"] == 2_200_000
+        assert df.iloc[0]["adjusted_close"] == pytest.approx(1005.0)
 
     def test_raises_when_no_data(self, tmp_path: Path) -> None:
         empty_store = DataStore(tmp_path / "empty")

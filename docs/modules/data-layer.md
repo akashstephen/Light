@@ -55,12 +55,19 @@ Read-only interface to cleaned market data backed by Parquet files and DuckDB qu
 ### Constructor
 
 ```python
-DataStore(data_dir: Path | str = "data/clean")
+DataStore(
+    data_dir: Path | str = "data/clean",
+    *,
+    symbol_master: SymbolMaster | None = None,
+    adjustment_dir: Path | str | None = None,
+)
 ```
 
 | Parameter | Description |
 |---|---|
 | `data_dir` | Root directory containing cleaned Parquet files. |
+| `symbol_master` | Optional `SymbolMaster` used to resolve ISINs and load factor-backed adjusted views. If omitted, `DataStore` tries to load the repo default master file. |
+| `adjustment_dir` | Optional factor-store path. If omitted, `DataStore` auto-detects `data/clean/adjustment_factors/` and falls back to legacy `data/clean/adjustments/`. |
 
 Internally creates a DuckDB connection (`_conn`) and maintains a set of registered views (`_registered_views`) for lazy Parquet registration.
 
@@ -85,9 +92,9 @@ Retrieve OHLCV price data for one or more symbols across a date range.
 | `symbols` | List of NSE symbols (e.g. `["RELIANCE", "TCS"]`). |
 | `start_date` | Inclusive start date. |
 | `end_date` | Inclusive end date. |
-| `adjusted` | If `True`, return corporate-action-adjusted close. |
+| `adjusted` | If `True`, return a factor-backed adjusted view when symbol metadata and factor files are configured. |
 
-**Returns:** DataFrame indexed by `(symbol, date)` with columns `open`, `high`, `low`, `close`, `volume`, `adjusted_close`.
+**Returns:** DataFrame indexed by `(symbol, date)` with columns `open`, `high`, `low`, `close`, `volume`, `adjusted_close`. When factor files are available, price columns and `adjusted_close` are backward-adjusted and volume is inverse-adjusted.
 
 **Raises:** `DataNotFoundError` if no data matches the query.
 
@@ -150,7 +157,7 @@ The ingester normalises raw CSV data to the `OHLCV_SCHEMA` (PyArrow):
 | `low` | `float64` | Intraday low |
 | `close` | `float64` | Closing price |
 | `volume` | `int64` | Traded volume |
-| `adjusted_close` | `float64` | Initially equal to `close` |
+| `adjusted_close` | `float64` | Stored as raw close during ingestion; factor-backed adjusted views are derived at query time |
 
 Only rows with series **EQ** or **BE** are retained (`VALID_SERIES`).
 
@@ -252,7 +259,8 @@ Canonical symbol identity and corporate-action adjustment service. Uses ISIN as 
 | File | Format | Purpose |
 |---|---|---|
 | `config/instruments/symbol_master.json` | JSON | Symbol registry keyed by ISIN |
-| `data/clean/adjustments/{isin}.parquet` | Parquet | Per-symbol adjustment factors (`date`, `factor`) |
+| `data/clean/adjustment_factors/{isin}.parquet` | Parquet | Canonical per-symbol adjustment factors (`date`, `factor`) |
+| `data/clean/adjustments/{isin}.parquet` | Parquet | Legacy factor directory still accepted for compatibility |
 
 ### Constructor
 
@@ -295,7 +303,19 @@ def get_adjusted_prices(
 ) -> pd.DataFrame
 ```
 
-Return backward-adjusted OHLCV for a symbol. Loads raw data via the provided `data_store`, then multiplies price columns by cumulative adjustment factors (splits, dividends, bonuses).
+Return backward-adjusted OHLCV for a symbol. Loads raw data via the provided `data_store`, then multiplies price columns by cumulative adjustment factors. Automatic factor building currently supports **splits** and **bonuses**; unsupported corporate action types fail explicitly.
+
+#### `get_adjustment_factors`
+
+```python
+def get_adjustment_factors(
+    self,
+    symbol: str,
+    adjustment_dir: Path | str | None = None,
+) -> pd.DataFrame
+```
+
+Load saved factor history for a symbol. Returns an empty DataFrame when the symbol has no factor file.
 
 #### `all_symbols`
 
@@ -369,6 +389,30 @@ def save_adjustment_factors(
 Write adjustment factors for a symbol. The DataFrame must have columns `date` and `factor`.
 
 **Returns:** Path to the written Parquet file.
+
+#### `build_adjustment_factors`
+
+```python
+@staticmethod
+def build_adjustment_factors(
+    actions: pd.DataFrame,
+    trading_dates: pd.Series | list[date],
+) -> pd.DataFrame
+```
+
+Build a backward-adjustment factor series from corporate action records. The input DataFrame must contain:
+
+- `ex_date`
+- `action_type`
+- `pre_event_shares`
+- `post_event_shares`
+
+Supported `action_type` values are currently:
+
+- `SPLIT`
+- `BONUS`
+
+Unsupported actions such as dividends, rights, mergers, and demergers raise an explicit error instead of silently producing bad adjusted prices.
 
 ### The `Symbol` Dataclass
 

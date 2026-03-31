@@ -17,7 +17,12 @@ from typing import TYPE_CHECKING
 
 import duckdb
 
-from light.core.errors import DataNotFoundError
+from light.core.errors import DataNotFoundError, SymbolNotFoundError
+from light.data.symbol_master import (
+    DEFAULT_ADJUSTMENT_DIRNAME,
+    LEGACY_ADJUSTMENT_DIRNAME,
+    SymbolMaster,
+)
 
 if TYPE_CHECKING:
     from datetime import date
@@ -33,10 +38,18 @@ class DataStore:
     Implements DataStoreProtocol. Backed by Parquet + DuckDB.
     """
 
-    def __init__(self, data_dir: Path | str = "data/clean") -> None:
+    def __init__(
+        self,
+        data_dir: Path | str = "data/clean",
+        *,
+        symbol_master: SymbolMaster | None = None,
+        adjustment_dir: Path | str | None = None,
+    ) -> None:
         self.data_dir = Path(data_dir)
         self._conn = duckdb.connect(":memory:")
         self._registered_views: set[str] = set()
+        self._symbol_master = symbol_master or self._load_default_symbol_master()
+        self._adjustment_dir = self._resolve_adjustment_dir(adjustment_dir)
 
     def close(self) -> None:
         """Close DuckDB connection."""
@@ -97,10 +110,12 @@ class DataStore:
             )
             raise DataNotFoundError(msg)
 
-        if not adjusted and "adjusted_close" in result.columns:
-            result = result.drop(columns=["adjusted_close"])
-
         result["date"] = pd.to_datetime(result["date"]).dt.date
+        if adjusted:
+            return self._apply_adjusted_view(result)
+
+        if "adjusted_close" in result.columns:
+            result = result.drop(columns=["adjusted_close"])
         return result
 
     def available_symbols(self, as_of: date | None = None) -> list[str]:
@@ -245,3 +260,63 @@ class DataStore:
         """Convert Python list to SQL IN-clause string."""
         escaped = [v.replace("'", "''") for v in values]
         return ", ".join(f"'{v}'" for v in escaped)
+
+    def _apply_adjusted_view(self, raw: pd.DataFrame) -> pd.DataFrame:
+        """Apply factor-backed adjustments when symbol metadata is configured."""
+        import pandas as pd
+
+        if raw.empty:
+            return raw
+
+        result = raw.copy()
+        if "adjusted_close" not in result.columns:
+            result["adjusted_close"] = result["close"]
+
+        if self._symbol_master is None or self._adjustment_dir is None:
+            result["adjusted_close"] = result["close"]
+            return result
+
+        adjusted_frames: list[pd.DataFrame] = []
+        for raw_symbol, group in result.groupby("symbol", sort=False):
+            symbol = str(raw_symbol)
+            try:
+                factors = self._symbol_master.get_adjustment_factors(
+                    symbol,
+                    adjustment_dir=self._adjustment_dir,
+                )
+            except SymbolNotFoundError:
+                fallback = group.copy()
+                fallback["adjusted_close"] = fallback["close"]
+                adjusted_frames.append(fallback)
+                continue
+
+            if factors.empty:
+                fallback = group.copy()
+                fallback["adjusted_close"] = fallback["close"]
+                adjusted_frames.append(fallback)
+                continue
+
+            adjusted_frames.append(SymbolMaster._apply_adjustments(group, factors))
+
+        combined = pd.concat(adjusted_frames, ignore_index=True)
+        combined["date"] = pd.to_datetime(combined["date"]).dt.date
+        return combined.sort_values(["symbol", "date"]).reset_index(drop=True)
+
+    def _load_default_symbol_master(self) -> SymbolMaster | None:
+        """Load the repo symbol master when available."""
+        master = SymbolMaster()
+        return master if master.all_symbols() else None
+
+    def _resolve_adjustment_dir(
+        self,
+        adjustment_dir: Path | str | None,
+    ) -> Path | None:
+        """Find the canonical or legacy adjustment-factor directory."""
+        if adjustment_dir is not None:
+            return Path(adjustment_dir)
+
+        for name in (DEFAULT_ADJUSTMENT_DIRNAME, LEGACY_ADJUSTMENT_DIRNAME):
+            candidate = self.data_dir / name
+            if candidate.exists():
+                return candidate
+        return None

@@ -138,6 +138,11 @@ data/clean/ohlcv/equity/2025.parquet
 
 Each Parquet file should have columns: `symbol`, `date`, `open`, `high`, `low`, `close`, `volume`, `adjusted_close`.
 
+At ingestion time, `adjusted_close` is stored as the raw close. Corporate-action-adjusted
+views are derived later from `SymbolMaster` factor files (canonical path:
+`data/clean/adjustment_factors/`) when you query through `DataStore` with adjustment
+metadata configured.
+
 You can also call the `DataIngester` API directly to download NSE bhavcopies:
 
 ```python

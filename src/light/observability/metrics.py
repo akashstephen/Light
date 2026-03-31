@@ -185,7 +185,7 @@ class MetricsCollector:
     ) -> dict[str, float]:
         """Get summary stats for a histogram."""
         key = self._make_key(name, labels)
-        values = self._histograms.get(key, [])
+        values: deque[float] | list[float] = self._histograms.get(key, [])
         if not values:
             return {
                 "count": 0, "sum": 0, "min": 0, "max": 0, "avg": 0,

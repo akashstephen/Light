@@ -40,6 +40,19 @@ uv run pytest tests/ -v --tb=short
 
 ## Your First Backtest
 
+The shortest path to a real-data backtest is shown below. Each stage is a
+separate module, which keeps failures localized and makes the bootstrap path
+easier to debug.
+
+```mermaid
+flowchart LR
+    Strategy["1. Define strategy<br/>src/light/strategies/my_momentum.py"] --> Symbols["2a. Bootstrap symbols<br/>light.data.icici_security_master"]
+    Symbols --> History["2b. Bootstrap OHLCV<br/>light.data.bootstrap_ohlcv"]
+    History --> Clean["Data inputs ready<br/>config/instruments + data/clean"]
+    Clean --> Backtest["3. Run BacktestEngine"]
+    Backtest --> Analysis["4. Analyze with ResearchDashboard"]
+```
+
 ### 1. Define a Strategy
 
 Create a file `src/light/strategies/my_momentum.py`:

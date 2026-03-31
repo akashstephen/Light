@@ -5,9 +5,8 @@ Signal → risk check → order submission → fill → position update → aler
 
 from __future__ import annotations
 
-import copy
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from light.core.types import (
@@ -191,7 +190,7 @@ class ExecutionEngine:
         #    mutating the OrderManager's tracked reference)
         try:
             filled_order = self._broker.place_order(
-                copy.copy(broker_order),
+                replace(broker_order, metadata=dict(broker_order.metadata)),
             )
         except Exception as exc:
             logger.error("Broker place_order failed: %s", exc)

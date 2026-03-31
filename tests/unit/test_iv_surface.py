@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime as dt
 
 import numpy as np
+import pytest
 
 from light.options.iv_surface import (
     Dislocation,
@@ -83,6 +84,14 @@ class TestSVIParams:
         k = np.array([-0.1, 0.0, 0.1])
         w = svi.total_variance(k)
         assert w.shape == (3,)
+
+    def test_invalid_rho_raises(self) -> None:
+        with pytest.raises(ValueError, match="rho"):
+            SVIParams(a=0.04, b=0.1, rho=1.0, m=0.0, sigma=0.1)
+
+    def test_negative_min_variance_raises(self) -> None:
+        with pytest.raises(ValueError, match="minimum total variance"):
+            SVIParams(a=-0.5, b=0.1, rho=0.0, m=0.0, sigma=0.1)
 
 
 # ---------------------------------------------------------------------------

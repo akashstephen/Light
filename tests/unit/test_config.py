@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import pytest
+
 from light.core.config import LightConfig, load_config
+from light.core.errors import ConfigError
 
 
 class TestLoadConfig:
@@ -37,6 +40,30 @@ class TestLoadConfig:
         assert config.risk.max_gross_exposure_pct == 200.0
         assert config.risk.max_single_position_pct == 20.0
         assert config.risk.drawdown_level1_pct == 10.0
+
+    def test_invalid_mode_raises(self, tmp_path: pytest.TempPathFactory) -> None:
+        path = tmp_path / "invalid-mode.toml"
+        path.write_text("[platform]\nmode = 'sandbox'\n")
+        with pytest.raises(ConfigError, match=r"platform\.mode"):
+            load_config(path)
+
+    def test_invalid_log_level_raises(self, tmp_path: pytest.TempPathFactory) -> None:
+        path = tmp_path / "invalid-log.toml"
+        path.write_text("[platform]\nlog_level = 'LOUD'\n")
+        with pytest.raises(ConfigError, match=r"platform\.log_level"):
+            load_config(path)
+
+    def test_negative_risk_value_raises(self, tmp_path: pytest.TempPathFactory) -> None:
+        path = tmp_path / "invalid-risk.toml"
+        path.write_text("[risk]\nmax_single_position_pct = -5\n")
+        with pytest.raises(ConfigError, match="max_single_position_pct"):
+            load_config(path)
+
+    def test_invalid_cost_rate_raises(self, tmp_path: pytest.TempPathFactory) -> None:
+        path = tmp_path / "invalid-cost.toml"
+        path.write_text("[costs.options]\ngst_pct = 180\n")
+        with pytest.raises(ConfigError, match="gst_pct"):
+            load_config(path)
 
 
 class TestCostRates:

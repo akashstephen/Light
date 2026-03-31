@@ -140,6 +140,12 @@ class TestCompute:
         assert features[0]["description"] == "test feature"
         assert "updated_at" in features[0]
 
+    def test_data_hash_changes_when_middle_row_changes(self, fs: FeatureStore) -> None:
+        ohlcv = _make_ohlcv(days=30)
+        modified = ohlcv.copy()
+        modified.loc[len(modified) // 2, "close"] += 1.23
+        assert fs._compute_data_hash(ohlcv) != fs._compute_data_hash(modified)
+
 
 # ── get_feature Tests ────────────────────────────────────────────────────────
 

@@ -11,6 +11,7 @@ import datetime as dt
 import numpy as np
 import pytest
 
+from light.core.types import CostBreakdown
 from light.simulation.digital_twin import (
     FillModel,
     FillResult,
@@ -208,6 +209,37 @@ class TestReplayEngine:
         result = engine.replay(bars, strategy_fn=lambda b, p: None)
         assert result.max_drawdown >= 0
         assert result.max_drawdown <= 1.0
+
+    def test_replay_pnl_includes_transaction_costs(self) -> None:
+        class _FixedCostEngine:
+            def compute_costs(self, trade: object) -> CostBreakdown:
+                return CostBreakdown(
+                    brokerage=10.0,
+                    stt=0.0,
+                    exchange_txn_fee=0.0,
+                    gst=0.0,
+                    stamp_duty=0.0,
+                    sebi_fee=0.0,
+                )
+
+        decisions = iter([
+            (True, True, None, 10),
+            (False, True, None, 10),
+        ])
+
+        def strategy(bar: ReplayBar, pos: float) -> tuple | None:
+            try:
+                return next(decisions)
+            except StopIteration:
+                return None
+
+        bars = [
+            _make_bar(0, o=100.0, h=100.0, l=100.0, c=100.0, vol=50_000),
+            _make_bar(1, o=100.0, h=100.0, l=100.0, c=100.0, vol=50_000),
+        ]
+        engine = ReplayEngine(fill_model=FillModel(spread_bps=0), cost_engine=_FixedCostEngine())
+        result = engine.replay(bars, strategy_fn=strategy)
+        assert result.pnl == pytest.approx(-20.0)
 
 
 # ---------------------------------------------------------------------------

@@ -208,7 +208,9 @@ git commit -m "feat(module): description"
 
 1. **`TradeRecord.trade_date`** — Named `trade_date` (not `date`) because `date` shadows the built-in type
 
-2. **PaperBroker mutates orders** — `ExecutionEngine` uses `copy.copy()` before passing orders to any broker to prevent state corruption
+2. **PaperBroker mutates orders** — `ExecutionEngine` now clones broker orders with
+   `replace(..., metadata=dict(...))`, and `OrderManager` returns defensive copies
+   so caller or broker mutation cannot corrupt tracked state
 
 3. **Parquet date types** — NSE dates come as strings; use `pd.to_datetime().dt.date` for conversion to `datetime.date`
 

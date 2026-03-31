@@ -336,6 +336,36 @@ class GenerationStats:
     n_passing: int
 
 
+@dataclass(frozen=True)
+class FitnessEvaluation:
+    """Fitness result emitted by the research harness for one genome."""
+
+    fitness: float
+    oos_trades: int
+
+
+def _coerce_fitness_evaluation(
+    result: FitnessEvaluation | tuple[float, int],
+) -> FitnessEvaluation:
+    if isinstance(result, FitnessEvaluation):
+        evaluation = result
+    elif (
+        isinstance(result, tuple)
+        and len(result) == 2
+        and isinstance(result[0], int | float)
+        and isinstance(result[1], int)
+    ):
+        evaluation = FitnessEvaluation(fitness=float(result[0]), oos_trades=result[1])
+    else:
+        raise TypeError(
+            "fitness_fn must return FitnessEvaluation or a (fitness, oos_trades) tuple"
+        )
+
+    if evaluation.oos_trades < 0:
+        raise ValueError(f"oos_trades must be >= 0, got {evaluation.oos_trades}")
+    return evaluation
+
+
 # ── Genome Factory ───────────────────────────────────────────────────────────
 
 
@@ -633,7 +663,7 @@ class AlphaGenomeSearch:
 
     def evolve_one_generation(
         self,
-        fitness_fn: Callable[[StrategyGenome], float],
+        fitness_fn: Callable[[StrategyGenome], FitnessEvaluation | tuple[float, int]],
     ) -> GenerationStats:
         """Run one evolutionary generation.
 
@@ -647,8 +677,12 @@ class AlphaGenomeSearch:
         # Evaluate fitness
         evaluated: list[StrategyGenome] = []
         for genome in self.population:
-            fit = fitness_fn(genome)
-            # Enforce minimum trades rule: caller returns 0.0 if <min_oos_trades
+            evaluation = _coerce_fitness_evaluation(fitness_fn(genome))
+            fit = (
+                evaluation.fitness
+                if evaluation.oos_trades >= self.config.min_oos_trades
+                else 0.0
+            )
             evaluated.append(
                 StrategyGenome(
                     genome_id=genome.genome_id,
@@ -731,7 +765,7 @@ class AlphaGenomeSearch:
 
     def evolve(
         self,
-        fitness_fn: Callable[[StrategyGenome], float],
+        fitness_fn: Callable[[StrategyGenome], FitnessEvaluation | tuple[float, int]],
         max_generations: int | None = None,
     ) -> dict[str, Any]:
         """Run the full evolutionary search.

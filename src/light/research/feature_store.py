@@ -246,11 +246,14 @@ class FeatureStore:
     @staticmethod
     def _compute_data_hash(df: pd.DataFrame) -> str:
         """Hash the input data for cache validation."""
-        # Hash shape + first/last values for speed
-        sig = f"{len(df)}:{df.columns.tolist()}"
-        if len(df) > 0:
-            sig += f":{df.iloc[0].to_dict()}:{df.iloc[-1].to_dict()}"
-        return hashlib.sha256(sig.encode()).hexdigest()[:16]
+        import pandas as pd
+
+        digest = hashlib.sha256()
+        digest.update(str(tuple(df.columns)).encode())
+        digest.update(str(tuple(str(dtype) for dtype in df.dtypes)).encode())
+        row_hashes = pd.util.hash_pandas_object(df, index=True).to_numpy()
+        digest.update(row_hashes.tobytes())
+        return digest.hexdigest()[:16]
 
     def _load_cached(
         self, name: str, code_hash: str, data_hash: str

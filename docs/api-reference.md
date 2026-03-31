@@ -966,21 +966,25 @@ class LightConfig:
 def load_config(path: str | Path = "config/default.toml") -> LightConfig
 ```
 
-Load configuration from a TOML file with fallback to defaults.
+Load configuration from a TOML file, merge it over the built-in defaults, and
+validate the merged config before returning it.
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `path` | `str \| Path` | `"config/default.toml"` | Path to TOML config file |
 
-**Returns:** `LightConfig` with values from file merged over defaults.
+**Returns:** Validated `LightConfig` with values from file merged over defaults.
 
-**Raises:** `ConfigError` if TOML parsing fails.
+**Raises:** `ConfigError` if TOML parsing or config validation fails.
 
 > **Notes:**
 > - Returns the default config if the file doesn't exist.
 > - Supports nested sections: `[costs.equity_delivery]`, `[risk]`, `[broker]`, etc.
 > - Top-level `[platform]` section for `mode`, `timezone`, `log_level`.
 > - `[data]` section for `data_path` and `database_path`.
+> - Normalizes `platform.mode` to lowercase and `platform.log_level` to uppercase.
+> - Validates non-empty string paths/timezone, positive broker integers, percentage
+>   ranges, and drawdown ordering (`level1 < level2 < kill_switch`).
 
 #### `_apply_section`
 

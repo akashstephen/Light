@@ -37,6 +37,22 @@ class SVIParams:
     m: float
     sigma: float
 
+    def __post_init__(self) -> None:
+        if not all(
+            math.isfinite(value)
+            for value in (self.a, self.b, self.rho, self.m, self.sigma)
+        ):
+            raise ValueError("SVI parameters must be finite")
+        if self.b < 0:
+            raise ValueError("SVI parameter b must be non-negative")
+        if abs(self.rho) >= 1:
+            raise ValueError("SVI parameter rho must satisfy |rho| < 1")
+        if self.sigma <= 0:
+            raise ValueError("SVI parameter sigma must be positive")
+        min_total_var = self.a + self.b * self.sigma * math.sqrt(1 - self.rho**2)
+        if min_total_var < 0:
+            raise ValueError("SVI minimum total variance must be non-negative")
+
     def total_variance(self, k: float | NDArray[np.float64]) -> NDArray[np.float64]:
         """Evaluate SVI total-variance at log-moneyness k."""
         k_arr = np.atleast_1d(np.asarray(k, dtype=np.float64))

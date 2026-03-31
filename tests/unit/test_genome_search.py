@@ -15,6 +15,7 @@ from light.research.genome_search import (
     ExitGene,
     ExpressionNode,
     FilterGene,
+    FitnessEvaluation,
     GenerationStats,
     GenomeSearchConfig,
     SizingGene,
@@ -289,7 +290,10 @@ class TestAlphaGenomeSearch:
         search.initialize_random()
 
         def _fitness(g: StrategyGenome) -> float:
-            return random.Random(hash(g.genome_id)).random()
+            return FitnessEvaluation(
+                fitness=random.Random(hash(g.genome_id)).random(),
+                oos_trades=50,
+            )
 
         stats = search.evolve_one_generation(_fitness)
         assert isinstance(stats, GenerationStats)
@@ -306,7 +310,10 @@ class TestAlphaGenomeSearch:
         search.initialize_random()
 
         def _fitness(g: StrategyGenome) -> float:
-            return random.Random(hash(g.genome_id)).random() * 2
+            return FitnessEvaluation(
+                fitness=random.Random(hash(g.genome_id)).random() * 2,
+                oos_trades=50,
+            )
 
         result = search.evolve(_fitness, max_generations=5)
         assert "top_genomes" in result
@@ -326,7 +333,10 @@ class TestAlphaGenomeSearch:
         search.initialize_random()
 
         # Constant fitness → should plateau quickly
-        result = search.evolve(lambda _g: 0.5, max_generations=20)
+        result = search.evolve(
+            lambda _g: FitnessEvaluation(fitness=0.5, oos_trades=50),
+            max_generations=20,
+        )
         assert result["convergence_reason"] in (
             "fitness_plateau",
             "low_diversity",
@@ -338,13 +348,26 @@ class TestAlphaGenomeSearch:
         search = AlphaGenomeSearch(config=config, seed=42)
         search.initialize_random()
 
-        def _fitness(g: StrategyGenome) -> float:
-            return random.Random(hash(g.genome_id)).random()
+        def _fitness(g: StrategyGenome) -> FitnessEvaluation:
+            return FitnessEvaluation(
+                fitness=random.Random(hash(g.genome_id)).random(),
+                oos_trades=50,
+            )
 
         search.evolve_one_generation(_fitness)
         best = search.best_genome()
         assert best is not None
         assert best.fitness >= 0
+
+    def test_min_oos_trades_enforced(self) -> None:
+        config = GenomeSearchConfig(population_size=6, tournament_size=3, min_oos_trades=30)
+        search = AlphaGenomeSearch(config=config, seed=42)
+        search.initialize_random()
+
+        stats = search.evolve_one_generation(
+            lambda _g: FitnessEvaluation(fitness=1.5, oos_trades=5)
+        )
+        assert stats.best_fitness == 0.0
 
     def test_best_genome_empty_population(self) -> None:
         search = AlphaGenomeSearch(seed=42)

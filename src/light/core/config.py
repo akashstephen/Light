@@ -10,6 +10,8 @@ from pathlib import Path
 from light.core.errors import ConfigError
 
 _logger = logging.getLogger("light.config")
+_VALID_MODES = frozenset({"backtest", "paper", "live"})
+_VALID_LOG_LEVELS = frozenset(logging.getLevelNamesMapping().keys())
 
 
 @dataclass
@@ -110,6 +112,154 @@ def _apply_section(target: object, data: dict[str, object]) -> None:
             )
 
 
+def _require_number(name: str, value: object) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ConfigError(f"{name} must be numeric, got {value!r}")
+    return float(value)
+
+
+def _require_positive_int(name: str, value: object) -> None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ConfigError(f"{name} must be an integer, got {value!r}")
+    if value <= 0:
+        raise ConfigError(f"{name} must be > 0, got {value}")
+
+
+def _validate_pct(
+    name: str,
+    value: object,
+    *,
+    min_value: float = 0.0,
+    max_value: float | None = None,
+    inclusive_min: bool = True,
+) -> None:
+    numeric = _require_number(name, value)
+    lower_ok = numeric >= min_value if inclusive_min else numeric > min_value
+    if not lower_ok:
+        op = ">=" if inclusive_min else ">"
+        raise ConfigError(f"{name} must be {op} {min_value}, got {numeric}")
+    if max_value is not None and numeric > max_value:
+        raise ConfigError(f"{name} must be <= {max_value}, got {numeric}")
+
+
+def _validate_config(config: LightConfig) -> LightConfig:
+    if not isinstance(config.mode, str):
+        raise ConfigError(f"platform.mode must be a string, got {config.mode!r}")
+    mode = config.mode.lower()
+    if mode not in _VALID_MODES:
+        raise ConfigError(
+            f"platform.mode must be one of {sorted(_VALID_MODES)}, got {config.mode!r}"
+        )
+    config.mode = mode
+
+    if not isinstance(config.log_level, str):
+        raise ConfigError(f"platform.log_level must be a string, got {config.log_level!r}")
+    log_level = config.log_level.upper()
+    if log_level not in _VALID_LOG_LEVELS:
+        raise ConfigError(
+            f"platform.log_level must be a valid logging level, got {config.log_level!r}"
+        )
+    config.log_level = log_level
+
+    if not isinstance(config.timezone, str) or not config.timezone.strip():
+        raise ConfigError(
+            f"platform.timezone must be a non-empty string, got {config.timezone!r}"
+        )
+    if not isinstance(config.data_path, str) or not config.data_path.strip():
+        raise ConfigError(
+            f"data.path must be a non-empty string, got {config.data_path!r}"
+        )
+    if not isinstance(config.database_path, str) or not config.database_path.strip():
+        raise ConfigError(
+            f"data.database_path must be a non-empty string, got {config.database_path!r}"
+        )
+
+    _validate_pct(
+        "backtest.initial_capital",
+        config.backtest.initial_capital,
+        min_value=0.0,
+        inclusive_min=False,
+    )
+    _validate_pct("backtest.default_slippage_bps", config.backtest.default_slippage_bps)
+
+    _validate_pct(
+        "risk.max_gross_exposure_pct",
+        config.risk.max_gross_exposure_pct,
+        min_value=0.0,
+        inclusive_min=False,
+    )
+    _validate_pct(
+        "risk.max_single_position_pct",
+        config.risk.max_single_position_pct,
+        min_value=0.0,
+        max_value=100.0,
+        inclusive_min=False,
+    )
+    _validate_pct(
+        "risk.max_sector_exposure_pct",
+        config.risk.max_sector_exposure_pct,
+        min_value=0.0,
+        max_value=100.0,
+        inclusive_min=False,
+    )
+    _validate_pct(
+        "risk.drawdown_level1_pct",
+        config.risk.drawdown_level1_pct,
+        min_value=0.0,
+        max_value=100.0,
+        inclusive_min=False,
+    )
+    _validate_pct(
+        "risk.drawdown_level2_pct",
+        config.risk.drawdown_level2_pct,
+        min_value=0.0,
+        max_value=100.0,
+        inclusive_min=False,
+    )
+    _validate_pct(
+        "risk.drawdown_kill_switch_pct",
+        config.risk.drawdown_kill_switch_pct,
+        min_value=0.0,
+        max_value=100.0,
+        inclusive_min=False,
+    )
+    if not (
+        config.risk.drawdown_level1_pct
+        < config.risk.drawdown_level2_pct
+        < config.risk.drawdown_kill_switch_pct
+    ):
+        raise ConfigError(
+            "risk drawdown levels must satisfy level1 < level2 < kill_switch"
+        )
+
+    _require_positive_int(
+        "broker.rate_limit_per_second", config.broker.rate_limit_per_second
+    )
+    _require_positive_int(
+        "broker.ws_heartbeat_timeout_s", config.broker.ws_heartbeat_timeout_s
+    )
+    _require_positive_int(
+        "broker.ws_reconnect_max_retries", config.broker.ws_reconnect_max_retries
+    )
+
+    cost_sections: dict[str, CostRates] = {
+        "costs.equity_delivery": config.costs_equity_delivery,
+        "costs.equity_intraday": config.costs_equity_intraday,
+        "costs.futures": config.costs_futures,
+        "costs.options": config.costs_options,
+    }
+    for prefix, rates in cost_sections.items():
+        _validate_pct(f"{prefix}.brokerage_pct", rates.brokerage_pct)
+        _validate_pct(f"{prefix}.stt_buy_pct", rates.stt_buy_pct)
+        _validate_pct(f"{prefix}.stt_sell_pct", rates.stt_sell_pct)
+        _validate_pct(f"{prefix}.exchange_txn_pct", rates.exchange_txn_pct)
+        _validate_pct(f"{prefix}.gst_pct", rates.gst_pct, max_value=100.0)
+        _validate_pct(f"{prefix}.stamp_duty_buy_pct", rates.stamp_duty_buy_pct)
+        _validate_pct(f"{prefix}.sebi_fee_pct", rates.sebi_fee_pct)
+
+    return config
+
+
 def load_config(path: str | Path = "config/default.toml") -> LightConfig:
     """Load configuration from a TOML file.
 
@@ -167,4 +317,4 @@ def load_config(path: str | Path = "config/default.toml") -> LightConfig:
         if isinstance(node, dict):
             _apply_section(target, node)
 
-    return config
+    return _validate_config(config)

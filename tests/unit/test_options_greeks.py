@@ -9,6 +9,7 @@ from __future__ import annotations
 import math
 
 import numpy as np
+import pytest
 
 from light.options.greeks import (
     GreeksResult,
@@ -85,6 +86,14 @@ class TestBSPricing:
         call_with_q = float(bs_price(100, 100, 1, 0.05, 0.2, True, q=0.03)[0])
         # Dividends reduce call value
         assert call_with_q < call_no_q
+
+    def test_non_positive_spot_raises(self) -> None:
+        with pytest.raises(ValueError, match="Spot prices"):
+            bs_price(0.0, 100.0, 1.0, 0.05, 0.2, is_call=True)
+
+    def test_non_positive_strike_raises(self) -> None:
+        with pytest.raises(ValueError, match="Strike prices"):
+            bs_price(100.0, -1.0, 1.0, 0.05, 0.2, is_call=True)
 
 
 class TestBSGreeks:
@@ -178,6 +187,10 @@ class TestBSGreeks:
         assert float(g.gamma[0]) > float(
             bs_greeks(100.0, 100.0, 1.0, 0.05, 0.20, True).gamma[0]
         )
+
+    def test_negative_time_raises(self) -> None:
+        with pytest.raises(ValueError, match="Time to expiry"):
+            bs_greeks(100.0, 100.0, -0.1, 0.05, 0.2, True)
 
 
 class TestImpliedVolatility:
@@ -303,6 +316,37 @@ class TestPortfolioGreeks:
             sigma=[0.20], is_call=[True], qty=[-10.0], lot_size=25,
         )
         assert pg.gamma < 0
+
+    def test_empty_portfolio_returns_zero_greeks(self) -> None:
+        pg = portfolio_greeks(
+            s=[], k=[], t=[], r=0.05, sigma=[], is_call=[], qty=[], lot_size=25
+        )
+        assert pg == PortfolioGreeks(0.0, 0.0, 0.0, 0.0, 0.0)
+
+    def test_mismatched_lengths_raise(self) -> None:
+        with pytest.raises(ValueError, match="matching lengths"):
+            portfolio_greeks(
+                s=[100.0, 101.0],
+                k=[100.0],
+                t=[1.0, 1.0],
+                r=0.05,
+                sigma=[0.20, 0.21],
+                is_call=[True, False],
+                qty=[1.0, -1.0],
+            )
+
+    def test_invalid_lot_size_raises(self) -> None:
+        with pytest.raises(ValueError, match="lot_size"):
+            portfolio_greeks(
+                s=[100.0],
+                k=[100.0],
+                t=[1.0],
+                r=0.05,
+                sigma=[0.20],
+                is_call=[True],
+                qty=[1.0],
+                lot_size=0,
+            )
 
 
 class TestGammaExposure:

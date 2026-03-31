@@ -509,8 +509,10 @@ Updates `capital_allocation` and `updated_at`; persists to disk.
 Pre-computed feature library with **versioned Parquet caching**. Features are
 computed once and cached; cache validity is determined by a composite key of
 `code_hash` (SHA-256 of the function source) and `data_hash` (SHA-256 of the
-input data signature). This guarantees reproducibility — if either the code or
-the data changes, the cache is invalidated and the feature is recomputed.
+full input fingerprint: columns, dtypes, and per-row hashes from
+`pandas.util.hash_pandas_object`). This guarantees reproducibility — if either
+the code or any row in the data changes, the cache is invalidated and the
+feature is recomputed.
 
 ### Directory Layout
 
@@ -574,6 +576,9 @@ Computes (or retrieves from cache) a registered feature.
 1. If `force=False`, check cache using `(code_hash, data_hash)`.
 2. Cache hit with matching hashes → return cached DataFrame.
 3. Otherwise → recompute, validate output, cache as Parquet, update catalog.
+
+The `data_hash` includes the full frame contents rather than only shape or
+boundary rows, so interior-row corruption cannot produce a false cache hit.
 
 Output must include `symbol` and `date` columns; raises `DataError` otherwise.
 

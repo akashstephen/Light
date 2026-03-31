@@ -90,6 +90,25 @@ class RiskGateway:
         """Reset counters at the start of each trading day."""
         self._daily_order_count = 0
         self._daily_turnover = 0.0
+        self._last_reset_date = date.today()
+
+    def restore_state(
+        self,
+        *,
+        daily_order_count: int,
+        daily_turnover: float,
+        last_reset_date: date | None,
+    ) -> None:
+        """Restore counters from a durable recovery snapshot."""
+        if daily_order_count < 0:
+            msg = f"daily_order_count must be non-negative, got {daily_order_count}"
+            raise ValueError(msg)
+        if daily_turnover < 0:
+            msg = f"daily_turnover must be non-negative, got {daily_turnover}"
+            raise ValueError(msg)
+        self._daily_order_count = daily_order_count
+        self._daily_turnover = daily_turnover
+        self._last_reset_date = last_reset_date
 
     def _maybe_reset_daily(self, current_date: date) -> None:
         """Auto-reset daily counters on date change."""
@@ -103,6 +122,11 @@ class RiskGateway:
         return {
             "daily_order_count": self._daily_order_count,
             "daily_turnover": self._daily_turnover,
+            "last_reset_date": (
+                self._last_reset_date.isoformat()
+                if self._last_reset_date is not None
+                else None
+            ),
             "max_daily_orders": self._limits.max_daily_orders,
             "max_daily_turnover": self._limits.max_daily_turnover,
             "max_order_value": self._limits.max_order_value,

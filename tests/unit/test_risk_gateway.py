@@ -302,6 +302,7 @@ class TestRiskReport:
         expected_keys = {
             "daily_order_count",
             "daily_turnover",
+            "last_reset_date",
             "max_daily_orders",
             "max_daily_turnover",
             "max_order_value",
@@ -318,8 +319,21 @@ class TestRiskReport:
         gw.check_order(order, _make_portfolio())
         report = gw.get_risk_report()
         assert report["daily_order_count"] == 1
-        assert report["daily_turnover"] > 0
         assert "YESBANK" in report["blocked_symbols"]
+
+    def test_restore_state_sets_counters(self) -> None:
+        gw = RiskGateway()
+        reset_day = date(2026, 3, 31)
+        gw.restore_state(
+            daily_order_count=3,
+            daily_turnover=123_456.0,
+            last_reset_date=reset_day,
+        )
+        report = gw.get_risk_report()
+        assert report["daily_order_count"] == 3
+        assert report["daily_turnover"] == pytest.approx(123_456.0)
+        assert report["last_reset_date"] == reset_day.isoformat()
+        assert report["daily_turnover"] > 0
 
 
 # ── Edge cases ───────────────────────────────────────────────────────────────

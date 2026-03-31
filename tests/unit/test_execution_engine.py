@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import date
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -10,15 +12,27 @@ from light.core.types import (
     BrokerOrder,
     BrokerPosition,
     CostBreakdown,
+    Exchange,
     Order,
     OrderStatus,
     PortfolioState,
     Position,
+    ProductType,
     Side,
     Trade,
 )
-from light.execution.engine import ExecutionEngine, ExecutionReport
-from light.execution.risk_gateway import RiskCheckResult
+from light.execution.engine import (
+    ExecutionEngine,
+    ExecutionRecoveryReport,
+    ExecutionReport,
+)
+from light.execution.order_manager import OrderManager
+from light.execution.position_tracker import PositionTracker
+from light.execution.risk_gateway import RiskCheckResult, RiskGateway, RiskLimits
+from light.observability.audit import AuditEventType, DurableAuditLog
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 # ── Fakes ────────────────────────────────────────────────────────────────────
 
@@ -98,6 +112,9 @@ class FakeRiskGateway:
         self.reject_symbols: set[str] = set()
         self.reject_reason: str = "blocked"
         self.checked_orders: list[Order] = []
+        self._daily_order_count = 0
+        self._daily_turnover = 0.0
+        self._last_reset_date: str | None = None
 
     def check_order(self, order: Order, portfolio: PortfolioState) -> RiskCheckResult:
         self.checked_orders.append(order)
@@ -107,7 +124,30 @@ class FakeRiskGateway:
                 reasons=(self.reject_reason,),
                 order=order,
             )
+        self._daily_order_count += 1
+        self._daily_turnover += float(order.quantity * (order.limit_price or 0.0))
+        self._last_reset_date = date.today().isoformat()
         return RiskCheckResult(passed=True, reasons=(), order=order)
+
+    def get_risk_report(self) -> dict[str, object]:
+        return {
+            "daily_order_count": self._daily_order_count,
+            "daily_turnover": self._daily_turnover,
+            "last_reset_date": self._last_reset_date,
+        }
+
+    def restore_state(
+        self,
+        *,
+        daily_order_count: int,
+        daily_turnover: float,
+        last_reset_date: date | None,
+    ) -> None:
+        self._daily_order_count = daily_order_count
+        self._daily_turnover = daily_turnover
+        self._last_reset_date = (
+            last_reset_date.isoformat() if last_reset_date is not None else None
+        )
 
 
 class FakePositionTracker:
@@ -396,6 +436,90 @@ class TestHappyPath:
         filled = order_mgr.get_orders_by_status(OrderStatus.FILLED)
         assert len(filled) == 1
         assert filled[0].symbol == "RELIANCE"
+
+    def test_process_signal_writes_durable_audit(self, tmp_path: Path) -> None:
+        audit = DurableAuditLog(tmp_path / "audit")
+        broker = FakeBroker(fill_price=101.0)
+        risk = FakeRiskGateway()
+        tracker = PositionTracker()
+        order_manager = OrderManager(audit_log=audit)
+        engine = ExecutionEngine(
+            broker=broker,
+            risk_gateway=risk,  # type: ignore[arg-type]
+            position_tracker=tracker,
+            order_manager=order_manager,
+            cost_engine=FakeCostEngine(),
+            alert_dispatcher=FakeAlertDispatcher(),
+            audit_log=audit,
+        )
+
+        report = engine.process_signals(
+            [_make_order(limit_price=101.0)],
+            _make_portfolio(),
+        )[0]
+
+        assert report.accepted is True
+        event_types = [event.event_type for event in audit.read_events()]
+        assert AuditEventType.SIGNAL_RECEIVED in event_types
+        assert AuditEventType.RISK_CHECK_COMPLETED in event_types
+        assert AuditEventType.ORDER_STATE_RECORDED in event_types
+        assert AuditEventType.FILL_APPLIED in event_types
+
+
+class TestRecovery:
+    def test_recover_from_audit_rebuilds_internal_state(self, tmp_path: Path) -> None:
+        audit = DurableAuditLog(tmp_path / "audit")
+        broker = FakeBroker(fill_price=100.0)
+        risk = RiskGateway(limits=RiskLimits(max_position_pct=0.50))
+        engine = ExecutionEngine(
+            broker=broker,
+            risk_gateway=risk,
+            position_tracker=PositionTracker(),
+            order_manager=OrderManager(audit_log=audit),
+            cost_engine=FakeCostEngine(),
+            audit_log=audit,
+        )
+
+        report = engine.process_signals(
+            [_make_order(limit_price=100.0)],
+            _make_portfolio(),
+        )[0]
+        assert report.accepted is True
+        broker.set_positions(
+            [
+                BrokerPosition(
+                    symbol="RELIANCE",
+                    exchange=Exchange.NSE,
+                    product_type=ProductType.CNC,
+                    quantity=10,
+                    avg_price=100.0,
+                    last_price=100.0,
+                    pnl=0.0,
+                )
+            ]
+        )
+
+        recovered_engine = ExecutionEngine(
+            broker=broker,
+            risk_gateway=RiskGateway(limits=RiskLimits(max_position_pct=0.50)),
+            position_tracker=PositionTracker(),
+            order_manager=OrderManager(audit_log=audit),
+            cost_engine=FakeCostEngine(),
+            audit_log=audit,
+        )
+
+        recovery = recovered_engine.recover_from_audit()
+
+        assert isinstance(recovery, ExecutionRecoveryReport)
+        assert recovery.recovered_orders == 1
+        assert recovery.recovered_fills == 1
+        assert recovery.recovered_risk_checks == 1
+        assert recovery.discrepancies == ()
+        restored_position = recovered_engine._position_tracker.get_position("RELIANCE")
+        assert restored_position is not None
+        assert restored_position.quantity == 10
+        risk_report = recovered_engine._risk_gateway.get_risk_report()
+        assert risk_report["daily_order_count"] == 1
 
 
 # ── Risk Rejection Tests ────────────────────────────────────────────────────

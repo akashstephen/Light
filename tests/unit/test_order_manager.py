@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import pytest
 
 from light.core.errors import (
@@ -11,6 +13,14 @@ from light.core.errors import (
 )
 from light.core.types import BrokerOrder, OrderStatus, OrderType, Side
 from light.execution.order_manager import AuditEntry, OrderManager
+from light.observability.audit import (
+    AuditEventType,
+    DurableAuditLog,
+    deserialize_broker_order,
+)
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -326,3 +336,19 @@ class TestAuditLog:
         assert isinstance(entry, AuditEntry)
         with pytest.raises(AttributeError):
             entry.order_id = "tampered"  # type: ignore[misc]
+
+    def test_durable_audit_records_order_snapshots(self, tmp_path: Path) -> None:
+        audit = DurableAuditLog(tmp_path / "audit")
+        mgr = OrderManager(audit_log=audit)
+        order = mgr.submit_order(_make_order())
+        mgr.update_status(order.order_id, OrderStatus.SUBMITTED)
+
+        events = audit.read_events()
+        order_events = [
+            event for event in events
+            if event.event_type is AuditEventType.ORDER_STATE_RECORDED
+        ]
+        assert len(order_events) == 2
+        restored = deserialize_broker_order(order_events[-1].payload["order"])
+        assert restored.order_id == order.order_id
+        assert restored.status == OrderStatus.SUBMITTED

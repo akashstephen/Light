@@ -64,6 +64,9 @@ sequenceDiagram
 
 Orchestrates the full **Signal → Risk → Order → Fill → Position → Alert** trading pipeline.
 Broker-agnostic — runs identically against `PaperBroker` or `BreezeAdapter`.
+When a `DurableAuditLog` is injected, the engine also emits an append-only JSONL
+audit stream for signals, risk outcomes, order-state snapshots, fills, and
+reconciliations, and can later rebuild in-memory state from that stream.
 
 ### ExecutionReport
 
@@ -78,6 +81,17 @@ Immutable (frozen dataclass) result of processing a single signal through the pi
 | `fill_quantity`    | `int \| None`          | Quantity filled                                     |
 | `cost`             | `CostBreakdown \| None`| Transaction cost breakdown if filled                |
 
+### ExecutionRecoveryReport
+
+Immutable summary returned by `recover_from_audit()`.
+
+| Parameter               | Type              | Description                                  |
+|-------------------------|-------------------|----------------------------------------------|
+| `recovered_orders`      | `int`             | Orders restored from durable order snapshots |
+| `recovered_fills`       | `int`             | Fill events replayed into `PositionTracker`  |
+| `recovered_risk_checks` | `int`             | Passed risk decisions restored               |
+| `discrepancies`         | `tuple[str, ...]` | Broker-vs-internal mismatches after replay   |
+
 ### Constructor
 
 ```python
@@ -88,6 +102,7 @@ ExecutionEngine(
     order_manager: OrderManager,
     cost_engine: CostEngineProtocol,
     alert_dispatcher: AlertDispatcher | None = None,
+    audit_log: DurableAuditLog | None = None,
 )
 ```
 
@@ -110,7 +125,18 @@ End-of-day reconciliation against broker-reported positions.
 - Calls `broker.get_positions()` and passes results to `PositionTracker.reconcile()`.
 - On mismatch, dispatches an alert (if `AlertDispatcher` is configured).
 - Catches broker exceptions, logs as `ERROR`, returns error message.
+- Emits a durable `RECONCILIATION_COMPLETED` event when an audit log is configured.
 - **Returns:** List of discrepancy strings (empty = clean reconciliation).
+
+#### `recover_from_audit(audit_log: DurableAuditLog | None = None, *, trading_dates: Iterable[date] | None = None, reconcile_with_broker: bool = True) -> ExecutionRecoveryReport`
+
+Rebuild `OrderManager`, `PositionTracker`, and `RiskGateway` state from the
+durable audit stream.
+
+- Replays order-state snapshots into `OrderManager`.
+- Replays fill events into `PositionTracker`.
+- Restores passed risk counters from the last durable risk snapshot.
+- Optionally reconciles the rebuilt state against broker positions before returning.
 
 #### `get_status() -> dict[str, Any]`
 
@@ -153,10 +179,10 @@ ExecutionReport
 3. **Broker placement** — Pass a cloned `BrokerOrder` (including a copied
     `metadata` dict) to the broker. On failure: mark REJECTED, return error report.
 4. **Status sync** — `_sync_order_status()` advances the state machine to match broker
-    response (SUBMITTED → PLACED → FILLED/REJECTED).
+     response (SUBMITTED → PLACED → FILLED/REJECTED).
 5. **Fill processing** — On fill: compute costs first, reject the order path if
-    cost computation fails, then call `position_tracker.apply_fill()` with the
-    computed cost and dispatch the trade-executed alert.
+     cost computation fails, then call `position_tracker.apply_fill()` with the
+     computed cost, append a durable fill event, and dispatch the trade-executed alert.
 6. **Return report** — `ExecutionReport` with fill price, quantity, and cost breakdown.
 
 ### Design Decisions
@@ -166,6 +192,7 @@ ExecutionReport
 | **Clone before `place_order()`** | Broker adapters mutate `BrokerOrder` objects in-place. `ExecutionEngine` now passes a dataclass clone with copied metadata so broker-side mutation cannot corrupt the `OrderManager`'s tracked state. |
 | **Sequential signal processing** | Ensures deterministic order-of-operations and avoids race conditions with shared position state. |
 | **Cost computation is fail-closed** | If `cost_engine` throws, the engine rejects the order path instead of writing a cost-free fill into the shared ledger. |
+| **Durable replay beats mutable memory** | Recovery rebuilds internal execution state from append-only audit records instead of trusting whatever happened to survive in-process memory. |
 
 ---
 
@@ -192,10 +219,11 @@ Immutable record of a single state transition.
 ### Constructor
 
 ```python
-OrderManager()
+OrderManager(audit_log: DurableAuditLog | None = None)
 ```
 
-Initializes with empty order dictionary, idempotency-key map, and audit log.
+Initializes with empty order dictionary, idempotency-key map, in-memory audit
+log, and an optional durable audit sink for replayable order-state snapshots.
 
 ### Public Methods
 
@@ -258,6 +286,15 @@ PARTIALLY_FILLED). Delegates to `update_status(…, CANCELLED)`.
 List of defensive copies of orders **not** in terminal states — useful for
 monitoring. Terminal states include `FILLED`, `REJECTED`, `CANCELLED`,
 `EXPIRED`, and `ERROR`.
+
+#### `reset() -> None`
+
+Clear all tracked in-memory order state before recovery replay.
+
+#### `load_orders(orders: list[BrokerOrder]) -> None`
+
+Restore tracked orders from durable order snapshots without creating new audit
+events. Conflicting recovered order IDs or idempotency keys fail closed.
 
 ### Design Decisions
 
@@ -326,6 +363,10 @@ All open positions.
 Total portfolio market value: `Σ(qty × price)` for each held symbol.
 
 - **Raises:** `ExecutionError` if a held symbol is missing from `prices`.
+
+#### `reset() -> None`
+
+Clear all in-memory positions so recovery can replay fills from a clean ledger.
 
 #### `reconcile(broker_positions: list[BrokerPosition]) -> list[str]`
 
@@ -424,10 +465,14 @@ Manually reset `_daily_order_count` and `_daily_turnover`.
 This is still useful for explicit session management, but ordinary day rollover
 is handled automatically inside `check_order()`.
 
+#### `restore_state(*, daily_order_count: int, daily_turnover: float, last_reset_date: date | None) -> None`
+
+Restore risk counters from a durable replay snapshot before live trading resumes.
+
 #### `get_risk_report() -> dict[str, Any]`
 
-Snapshot of current risk state: `daily_order_count`, `daily_turnover`, `blocked_symbols`,
-plus all `RiskLimits` fields.
+Snapshot of current risk state: `daily_order_count`, `daily_turnover`,
+`last_reset_date`, `blocked_symbols`, plus all `RiskLimits` fields.
 
 ### Order Value Estimation
 
@@ -751,14 +796,17 @@ Broker-side Good-Till-Triggered stop-loss order for disaster recovery.
 Prevents trading on stale or unreliable market data.
 
 ```python
-StaleQuoteDetector(max_age_seconds: float = 60.0)
+StaleQuoteDetector(
+    max_age_seconds: float = 60.0,
+    audit_log: DurableAuditLog | None = None,
+)
 ```
 
 Raises `ValueError` if `max_age_seconds ≤ 0`.
 
 | Method                         | Description                                           |
 |--------------------------------|-------------------------------------------------------|
-| `update(symbol, price)`        | Record a fresh quote.                                 |
+| `update(symbol, price, *, exchange_time=None)` | Record a fresh quote and optionally append a durable quote event. |
 | `is_stale(symbol) -> bool`     | `True` if quote missing or older than threshold.      |
 | `stale_symbols() -> list[str]` | All symbols with stale/missing quotes.                |
 | `get_quote(symbol)`            | Latest `QuoteSnapshot` regardless of staleness.       |
@@ -890,6 +938,7 @@ LiveTradingSession(
     alert_dispatcher: AlertDispatcher | None = None,
     recon_interval_minutes: float = 30.0,
     state_dir: Path | None = None,   # default: "data/live"
+    audit_log: DurableAuditLog | None = None,
 )
 ```
 
@@ -904,6 +953,9 @@ LiveTradingSession(
 | `pause(reason="")`   | Transition to PAUSED; no new orders, existing positions held.             |
 | `resume()`           | PAUSED → RUNNING. Raises `ExecutionError` if wrong state or kill switch active. |
 | `halt(reason)`       | Trigger kill switch → HALTED → KILLED (terminal). Nuclear option.         |
+
+Each lifecycle transition can emit a durable `SESSION_STATE_CHANGED` event when
+an audit log is configured.
 
 #### Pre-Trade Safety
 
@@ -935,6 +987,9 @@ Returns `True` only if all checks pass.
 |-----------------|---------------------------------------------------------------------|
 | `save_state()`  | Write session state to `{state_dir}/session_state.json`. Returns `Path`. |
 | `load_state()`  | Restore from disk. Returns `True` on success, `False` on failure.    |
+| `recover_from_audit()` | Rebuild execution state from the durable audit stream, reload GTT/session state, reconcile with broker truth, and fail closed to `PAUSED` or `KILLED` when needed. |
 
-**Persisted fields:** `state`, `session_start`, `consecutive_losses`, `recon_count`,
-`saved_at`. Reconciliation history is **not** persisted (in-memory only).
+**Persisted fields:** `state`, `session_start`, `consecutive_losses`,
+`recon_count`, `saved_at`. Reconciliation history can now be rebuilt from
+durable `RECONCILIATION_COMPLETED` audit events, and a clean replay of a
+previously running session intentionally recovers into `PAUSED` so resume is explicit.

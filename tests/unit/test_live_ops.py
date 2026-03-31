@@ -15,6 +15,7 @@ from light.core.types import (
     OrderType,
     Side,
 )
+from light.execution.engine import ExecutionRecoveryReport
 from light.execution.live_ops import (
     FillCalibrator,
     GateCheckStatus,
@@ -22,8 +23,10 @@ from light.execution.live_ops import (
     LiveSessionState,
     LiveTradingSession,
     PaperToLiveGate,
+    SessionRecoveryResult,
     StaleQuoteDetector,
 )
+from light.observability.audit import AuditEventType, DurableAuditLog
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -88,9 +91,24 @@ class FakeExecutionEngine:
 
     def __init__(self) -> None:
         self.reconcile_result: list[str] = []
+        self.recovery_result = ExecutionRecoveryReport(
+            recovered_orders=0,
+            recovered_fills=0,
+            recovered_risk_checks=0,
+            discrepancies=(),
+        )
 
     def reconcile(self) -> list[str]:
         return self.reconcile_result
+
+    def recover_from_audit(
+        self,
+        audit_log: DurableAuditLog | None = None,
+        *,
+        trading_dates: list[object] | None = None,
+        reconcile_with_broker: bool = True,
+    ) -> ExecutionRecoveryReport:
+        return self.recovery_result
 
 
 # ── Fake Kill Switch ────────────────────────────────────────────────────────
@@ -411,12 +429,13 @@ class TestLiveTradingSession:
         engine: FakeExecutionEngine | None = None,
         kill_switch: FakeKillSwitch | None = None,
         alerts: FakeAlertDispatcher | None = None,
+        audit_log: DurableAuditLog | None = None,
     ) -> LiveTradingSession:
         broker = FakeBroker()
         eng = engine or FakeExecutionEngine()
         ks = kill_switch or FakeKillSwitch()
         gtt = GTTManager(broker, state_dir=tmp_path / "gtt")
-        stale = StaleQuoteDetector(max_age_seconds=60.0)
+        stale = StaleQuoteDetector(max_age_seconds=60.0, audit_log=audit_log)
         cal = FillCalibrator()
         return LiveTradingSession(
             execution_engine=eng,  # type: ignore[arg-type]
@@ -427,6 +446,7 @@ class TestLiveTradingSession:
             alert_dispatcher=alerts,  # type: ignore[arg-type]
             recon_interval_minutes=0.0001,
             state_dir=tmp_path / "live",
+            audit_log=audit_log,
         )
 
     def test_start_sets_running(self, tmp_path: Path) -> None:
@@ -581,3 +601,70 @@ class TestLiveTradingSession:
         result = session.maybe_reconcile()
         assert result is not None
         assert result.clean is True
+
+    def test_quote_updates_are_logged_durably(self, tmp_path: Path) -> None:
+        audit = DurableAuditLog(tmp_path / "audit")
+        detector = StaleQuoteDetector(max_age_seconds=60.0, audit_log=audit)
+
+        detector.update("RELIANCE", 2500.0)
+
+        events = audit.read_events()
+        assert len(events) == 1
+        assert events[0].event_type is AuditEventType.QUOTE_UPDATED
+        assert events[0].payload["symbol"] == "RELIANCE"
+
+    def test_session_state_changes_and_snapshots_are_logged(
+        self, tmp_path: Path,
+    ) -> None:
+        audit = DurableAuditLog(tmp_path / "audit")
+        session = self._make_session(tmp_path, audit_log=audit)
+
+        session.start()
+        session.pause("manual")
+        session.save_state()
+
+        event_types = [event.event_type for event in audit.read_events()]
+        assert AuditEventType.SESSION_STATE_CHANGED in event_types
+        assert AuditEventType.SESSION_SNAPSHOT in event_types
+
+    def test_recover_from_audit_pauses_on_discrepancy(self, tmp_path: Path) -> None:
+        audit = DurableAuditLog(tmp_path / "audit")
+        engine = FakeExecutionEngine()
+        engine.recovery_result = ExecutionRecoveryReport(
+            recovered_orders=1,
+            recovered_fills=1,
+            recovered_risk_checks=1,
+            discrepancies=("RELIANCE mismatch",),
+        )
+        session = self._make_session(tmp_path, engine=engine, audit_log=audit)
+        session.start()
+        session.save_state()
+
+        recovered = self._make_session(
+            tmp_path,
+            engine=engine,
+            audit_log=audit,
+        ).recover_from_audit()
+
+        assert isinstance(recovered, SessionRecoveryResult)
+        assert recovered.recovered_state == LiveSessionState.PAUSED
+        assert recovered.resumable is False
+        assert recovered.discrepancies == ("RELIANCE mismatch",)
+
+    def test_recover_from_audit_requires_explicit_resume_after_clean_replay(
+        self, tmp_path: Path,
+    ) -> None:
+        audit = DurableAuditLog(tmp_path / "audit")
+        engine = FakeExecutionEngine()
+        session = self._make_session(tmp_path, engine=engine, audit_log=audit)
+        session.start()
+        session.save_state()
+
+        recovered = self._make_session(
+            tmp_path,
+            engine=engine,
+            audit_log=audit,
+        ).recover_from_audit()
+
+        assert recovered.recovered_state == LiveSessionState.PAUSED
+        assert recovered.resumable is True

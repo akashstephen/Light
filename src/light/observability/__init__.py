@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+from light.observability.audit import (
+    AuditDomain,
+    AuditEvent,
+    AuditEventType,
+    DurableAuditLog,
+)
 from light.observability.metrics import (
     HealthChecker,
     MetricsCollector,
@@ -10,6 +16,10 @@ from light.observability.metrics import (
 )
 
 __all__ = [
+    "AuditDomain",
+    "AuditEvent",
+    "AuditEventType",
+    "DurableAuditLog",
     "HealthChecker",
     "MetricsCollector",
     "StructuredLogger",

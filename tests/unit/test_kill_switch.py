@@ -18,6 +18,7 @@ from light.core.types import (
     ProductType,
     Side,
 )
+from light.observability.audit import AuditEventType, DurableAuditLog
 from light.safety.circuit_breaker import CircuitBreaker, CircuitBreakerLevel
 from light.safety.kill_switch import KillSwitch
 
@@ -241,6 +242,25 @@ class TestKillSwitch:
         assert result.orders_cancelled == 0
         assert result.positions_closed == 0
         assert result.errors == []
+
+    def test_trigger_and_deactivate_write_durable_audit(self, tmp_path: Path) -> None:
+        broker = FakeBroker()
+        audit = DurableAuditLog(tmp_path / "audit")
+        ks = KillSwitch(
+            broker,
+            state_dir=tmp_path / "state",
+            override_secret="test-secret",
+            audit_log=audit,
+        )
+
+        ks.trigger("audit test")
+        ks.deactivate(ks.generate_override_code())
+
+        events = audit.read_events()
+        assert [event.event_type for event in events] == [
+            AuditEventType.KILL_SWITCH_TRIGGERED,
+            AuditEventType.KILL_SWITCH_DEACTIVATED,
+        ]
 
 
 # ── CircuitBreaker Tests ─────────────────────────────────────────────────────

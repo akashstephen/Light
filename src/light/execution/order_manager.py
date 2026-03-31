@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from light.core.errors import (
     DuplicateOrderError,
@@ -17,6 +17,15 @@ from light.core.errors import (
     InvalidStateTransitionError,
 )
 from light.core.types import BrokerOrder, OrderStatus
+
+if TYPE_CHECKING:
+    from light.observability.audit import DurableAuditLog
+
+from light.observability.audit import (
+    AuditDomain,
+    AuditEventType,
+    serialize_broker_order,
+)
 
 # ── State Machine ────────────────────────────────────────────────────────────
 
@@ -59,10 +68,11 @@ class AuditEntry:
 class OrderManager:
     """Tracks orders through their lifecycle with idempotency and audit logging."""
 
-    def __init__(self) -> None:
+    def __init__(self, audit_log: DurableAuditLog | None = None) -> None:
         self._orders: dict[str, BrokerOrder] = {}
         self._idempotency_keys: dict[str, str] = {}  # key → order_id
         self._audit_log: list[AuditEntry] = []
+        self._durable_audit_log = audit_log
 
     # ── Public API ───────────────────────────────────────────────────────
 
@@ -106,6 +116,13 @@ class OrderManager:
                 timestamp=now,
                 details={"event": "order_submitted"},
             )
+        )
+        self._record_durable_event(
+            tracked_order,
+            from_status=OrderStatus.CREATED,
+            to_status=OrderStatus.CREATED,
+            details={"event": "order_submitted"},
+            timestamp=now,
         )
         return _clone_order(tracked_order)
 
@@ -151,6 +168,13 @@ class OrderManager:
                 details=dict(kwargs),
             )
         )
+        self._record_durable_event(
+            updated_order,
+            from_status=old_status,
+            to_status=new_status,
+            details=dict(kwargs),
+            timestamp=now,
+        )
         return _clone_order(updated_order)
 
     def get_order(self, order_id: str) -> BrokerOrder:
@@ -189,6 +213,30 @@ class OrderManager:
             if o.status not in _TERMINAL_STATES
         ]
 
+    def reset(self) -> None:
+        """Clear tracked orders and in-memory audit state."""
+        self._orders.clear()
+        self._idempotency_keys.clear()
+        self._audit_log.clear()
+
+    def load_orders(self, orders: list[BrokerOrder]) -> None:
+        """Restore tracked orders from a durable snapshot."""
+        self.reset()
+        for order in orders:
+            clone = _clone_order(order)
+            if clone.order_id in self._orders:
+                raise ExecutionError(
+                    f"Duplicate recovered order {clone.order_id} in audit replay"
+                )
+            self._orders[clone.order_id] = clone
+            if clone.idempotency_key:
+                existing = self._idempotency_keys.get(clone.idempotency_key)
+                if existing is not None and existing != clone.order_id:
+                    raise ExecutionError(
+                        "Recovered audit state contains conflicting idempotency keys"
+                    )
+                self._idempotency_keys[clone.idempotency_key] = clone.order_id
+
     # ── Internals ────────────────────────────────────────────────────────
 
     def _get_or_raise(self, order_id: str) -> BrokerOrder:
@@ -209,6 +257,29 @@ class OrderManager:
                 f"Cannot transition order {order_id} "
                 f"from {current.name} to {target.name}"
             )
+
+    def _record_durable_event(
+        self,
+        order: BrokerOrder,
+        *,
+        from_status: OrderStatus,
+        to_status: OrderStatus,
+        details: dict[str, Any],
+        timestamp: datetime,
+    ) -> None:
+        if self._durable_audit_log is None:
+            return
+        self._durable_audit_log.record(
+            AuditDomain.EXECUTION,
+            AuditEventType.ORDER_STATE_RECORDED,
+            {
+                "order": serialize_broker_order(order),
+                "from_status": from_status.name,
+                "to_status": to_status.name,
+                "details": details,
+            },
+            recorded_at=timestamp,
+        )
 
 
 def _utcnow() -> datetime:

@@ -404,7 +404,9 @@ Emergency mechanism that flattens all positions within 30 seconds using market o
 KillSwitch(
     broker: BrokerInterfaceProtocol,
     state_dir: Path | None = None,
-    override_secret: str = "light-emergency-override",
+    override_secret: str | None = None,
+    order_manager: Any | None = None,
+    audit_log: DurableAuditLog | None = None,
 ) -> None
 ```
 
@@ -412,7 +414,9 @@ KillSwitch(
 |---|---|---|
 | `broker` | — | Broker for order placement and cancellation |
 | `state_dir` | `Path("data")` | Directory for state persistence |
-| `override_secret` | `"light-emergency-override"` | Secret used for override code generation |
+| `override_secret` | `None` | Explicit secret used for override code generation; constructor fails closed if omitted |
+| `order_manager` | `None` | Optional order tracker used to cancel locally tracked active orders first |
+| `audit_log` | `None` | Optional durable audit sink for trigger/deactivate events |
 
 ### Public Methods
 
@@ -429,7 +433,8 @@ Activate the kill switch. Execution sequence:
 3. Retrieve all positions from the broker.
 4. Place MARKET close orders (opposite side) for every position.
 5. Persist state to disk.
-6. Log the full activation record.
+6. Append a durable kill-switch activation event if configured.
+7. Log the full activation record.
 
 Returns a `KillSwitchResult` summarising the outcome.
 
@@ -468,6 +473,7 @@ Return the current persisted state dictionary.
 ### Design Notes
 
 - State persists to disk so the kill switch survives process restarts.
+- Trigger and deactivation can also be written to the shared durable audit log for postmortem reconstruction.
 - Trading is blocked once active until explicitly deactivated.
 - Daily override code rotation provides security without complex distribution.
 - Errors are collected and returned rather than aborting the process mid-execution.

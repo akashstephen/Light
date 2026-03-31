@@ -2,7 +2,7 @@
 
 ## Overview
 
-Light has a comprehensive test suite with **984 tests** across **43** test modules. Tests are organized into three categories: unit tests, acceptance tests, and integration tests.
+Light has a comprehensive test suite with **995 tests** across **44** test modules. Tests are organized into three categories: unit tests, acceptance tests, and integration tests.
 
 ## Running Tests
 
@@ -64,20 +64,21 @@ Each module has a corresponding test file. Tests use **fake implementations** (n
 | `test_feature_store.py` | `light.research.feature_store` | 21 | Versioned caching, point-in-time compute boundaries, leakage prevention, Parquet I/O |
 | `test_postmortem.py` | `light.research.postmortem` | 16 | Trade analysis, metrics |
 | `test_dashboard_research.py` | `light.dashboard.research` | 12 | Rolling Sharpe, equity curves, monthly grid |
-| `test_execution_engine.py` | `light.execution.engine` | 28 | Signal→fill pipeline, broker-order isolation, broker rejects, cost-safe position updates |
-| `test_order_manager.py` | `light.execution.order_manager` | 30 | State machine, idempotency, audit log, defensive-copy isolation |
+| `test_execution_engine.py` | `light.execution.engine` | 30 | Signal→fill pipeline, durable audit emission, recovery replay, broker-order isolation |
+| `test_order_manager.py` | `light.execution.order_manager` | 32 | State machine, idempotency, in-memory + durable audit log, defensive-copy isolation |
 | `test_position_tracker.py` | `light.execution.position_tracker` | 30 | Weighted-avg cost, reconciliation, ledger-backed position state |
-| `test_risk_gateway.py` | `light.execution.risk_gateway` | 31 | Pre-trade checks, block list, quote-backed market validation, fail-closed equity |
+| `test_risk_gateway.py` | `light.execution.risk_gateway` | 32 | Pre-trade checks, block list, quote-backed market validation, fail-closed equity, recovery counters |
 | `test_breeze_adapter.py` | `light.execution.breeze_adapter`, `light.execution.paper_broker` | 23 | Rate limiter, audit logger, quote-driven paper fills, partial fills, latency timestamps |
-| `test_live_ops.py` | `light.execution.live_ops` | 49 | GTT, stale quotes, fill calibration, paper-to-live gate |
+| `test_live_ops.py` | `light.execution.live_ops` | 53 | GTT, stale quotes, durable session recovery, fill calibration, paper-to-live gate |
 | `test_multi_strategy.py` | `light.portfolio.multi_strategy` | 25 | Capital allocation, NAV-based sleeve accounting, mark-to-market drawdown |
 | `test_health_scoring.py` | `light.portfolio.health_scoring` | 17 | Composite scoring, float precision |
 | `test_exposure_monitor.py` | `light.portfolio.exposure_monitor` | 19 | Gross/net/sector tracking |
 | `test_volatility_targeting.py` | `light.portfolio.volatility_targeting` | 20 | Realized vol scaling |
-| `test_kill_switch.py` | `light.safety.kill_switch` | 21 | Emergency flatten, circuit breaker |
+| `test_kill_switch.py` | `light.safety.kill_switch` | 22 | Emergency flatten, circuit breaker, durable kill-switch audit |
 | `test_telegram_alerts.py` | `light.alerts.telegram` | 19 | Alert dispatch, formatting |
 | `test_dashboard_execution.py` | `light.dashboard.execution` | 12 | Positions, PnL, risk summary |
 | `test_observability.py` | `light.observability.metrics` | 29 | Counters, gauges, histograms, structured logging |
+| `test_audit_log.py` | `light.observability.audit` | 2 | Durable JSONL append/read order, order snapshot round-trips |
 | `test_intraday_pipeline.py` | `light.intraday.pipeline` | 22 | Bar aggregation, session tracking |
 | `test_options_greeks.py` | `light.options.greeks` | 25 | Black-Scholes validation, Greeks, IV solver |
 | `test_iv_surface.py` | `light.options.iv_surface` | 22 | Surface construction, SVI constraints, smile interpolation |

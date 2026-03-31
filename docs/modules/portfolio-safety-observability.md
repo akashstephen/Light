@@ -20,7 +20,9 @@
 
 **Module:** `light.portfolio.multi_strategy`
 
-Manages multiple strategies running in parallel with independent capital allocation, per-strategy PnL accounting, and high-water-mark drawdown tracking.
+Manages multiple strategies running in parallel with independent capital
+allocation, per-strategy **NAV-based** accounting, and high-water-mark drawdown
+tracking.
 
 ### Supporting Types
 
@@ -37,6 +39,7 @@ Tracks capital allocation and performance for a single strategy.
 | `strategy_id` | `str` | Unique strategy identifier |
 | `allocation_pct` | `float` | Fraction of total capital (0, 1] |
 | `max_drawdown` | `float` | Maximum allowed drawdown as fraction (0, 1] |
+| `capital_base` | `float` | Capital baseline used for PnL comparisons |
 | `current_equity` | `float` | Current equity value |
 | `peak_equity` | `float` | Peak equity reached (high-water mark) |
 | `trades` | `list[TradeRecord]` | Trade history (default: empty) |
@@ -67,7 +70,10 @@ Raises `PortfolioError` if `total_capital ≤ 0`.
 add_strategy(strategy_id: str, allocation_pct: float, max_drawdown: float) -> None
 ```
 
-Register a strategy with a capital allocation percentage. Validates that total allocation does not exceed 100 %. Initialises equity at the allocated amount. Raises `PortfolioError` for invalid parameters or duplicate strategy IDs.
+Register a strategy with a capital allocation percentage. Validates that total
+allocation does not exceed 100 %. Initialises a dedicated shared ledger and the
+strategy sleeve NAV at the allocated amount. Raises `PortfolioError` for
+invalid parameters or duplicate strategy IDs.
 
 #### `get_allocation`
 
@@ -83,7 +89,19 @@ Return allocation details for a strategy. Raises `PortfolioError` if the strateg
 record_trade(strategy_id: str, trade: TradeRecord) -> None
 ```
 
-Record a trade and update strategy equity. BUY decreases equity by `quantity × price + cost`; SELL increases equity by `quantity × price − cost`. Updates peak equity tracking automatically.
+Record a trade and update strategy sleeve NAV through the shared ledger. BUY
+does **not** treat inventory as a drawdown: equity remains `cash + market
+value`, so opening a position at its fill price only reduces NAV by explicit
+costs. Peak equity tracking updates automatically.
+
+#### `mark_to_market`
+
+```python
+mark_to_market(strategy_id: str, prices: dict[str, float]) -> None
+```
+
+Mark a strategy sleeve to market using supplied prices and refresh sleeve NAV
+and drawdown state.
 
 #### `get_strategy_pnl`
 
@@ -91,7 +109,7 @@ Record a trade and update strategy equity. BUY decreases equity by `quantity × 
 get_strategy_pnl(strategy_id: str) -> float
 ```
 
-Return net PnL for the strategy (current equity minus initial allocated equity).
+Return net PnL for the strategy (`current_equity - capital_base`).
 
 #### `get_portfolio_summary`
 
@@ -99,7 +117,10 @@ Return net PnL for the strategy (current equity minus initial allocated equity).
 get_portfolio_summary() -> dict[str, object]
 ```
 
-Return a portfolio-wide summary including `total_capital`, `total_equity`, `total_pnl`, and a per-strategy breakdown containing `allocation`, `current_equity`, `pnl`, `num_trades`, and `drawdown_breached`.
+Return a portfolio-wide summary including `total_capital`, `total_equity`,
+`total_pnl`, and a per-strategy breakdown containing `allocation_pct`,
+`capital_base`, `current_equity`, `cash`, `position_value`, `realized_pnl`,
+`unrealized_pnl`, `pnl`, `num_trades`, and `drawdown_breached`.
 
 #### `rebalance_allocations`
 
@@ -107,7 +128,11 @@ Return a portfolio-wide summary including `total_capital`, `total_equity`, `tota
 rebalance_allocations(new_allocations: dict[str, float]) -> None
 ```
 
-Update allocation percentages for existing strategies. All keys must refer to registered strategies and the new total must not exceed 1.0. Resets `current_equity` and `peak_equity` to the new allocation to avoid unrealistic drawdown breaches.
+Update allocation percentages for existing strategies. All keys must refer to
+registered strategies and the new total must not exceed 1.0. Flat strategies
+with no trade history are reseeded to the new allocation cash; strategies with
+existing trade history keep their current NAV and only update target-allocation
+metadata.
 
 #### `check_strategy_drawdown`
 
@@ -119,9 +144,9 @@ Returns `True` if the strategy has exceeded its configured `max_drawdown`. Drawd
 
 ### Design Notes
 
-- Each strategy is tracked independently with full PnL and trade isolation.
+- Each strategy is tracked independently with a dedicated shared ledger.
 - Allocation summation uses a tolerance of `1e-9` for floating-point comparisons.
-- Rebalancing resets peak equity to prevent stale high-water-mark breaches.
+- Drawdown is measured on sleeve NAV, not cash-after-trade flows.
 
 ---
 

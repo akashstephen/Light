@@ -7,7 +7,7 @@
 | **Priority** | P2 Parallel |
 | **Effort** | 1.5 weeks |
 | **Architecture Refs** | Section 7 — Data Architecture |
-| **Status** | `[ ]` Not Started |
+| **Status** | `[~]` In Progress |
 
 ## Purpose
 
@@ -22,6 +22,7 @@ Centralized store for pre-computed features (momentum scores, volatility estimat
 - Cache invalidation on upstream data changes
 - Core features: momentum (1m, 3m, 6m, 12m), volatility (Yang-Zhang 20d), sector relative strength
 - Feature catalog (registry of available features with metadata)
+- Point-in-time-safe feature APIs with explicit right-edge boundaries
 
 ### Out of Scope (Deferred)
 - Real-time / streaming feature computation (Phase 5, requires intraday pipeline)
@@ -49,6 +50,7 @@ Centralized store for pre-computed features (momentum scores, volatility estimat
 - [ ] Backtest and live strategies read same feature store
 - [ ] Core momentum and volatility features available
 - [ ] Feature catalog queryable (list features, schemas, freshness)
+- [x] Feature computation requires explicit `as_of` or validated `window_end`
 
 ## Architecture References
 

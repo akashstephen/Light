@@ -75,12 +75,23 @@ class FeatureStore:
         name: str,
         ohlcv: pd.DataFrame,
         *,
+        as_of: date | None = None,
+        window_end: date | None = None,
         force: bool = False,
     ) -> pd.DataFrame:
         """Compute a feature and cache the result.
 
-        If cached and not forced, returns cached version.
-        If data_hash changed, recomputes automatically.
+        Feature computation must be explicitly bounded on the right edge to
+        prevent future rows from leaking into the feature function. Callers
+        must provide either:
+
+        - ``as_of`` to let ``FeatureStore`` filter a larger frame down to the
+          allowed point-in-time boundary, or
+        - ``window_end`` when the input frame is already window-bounded and
+          must be validated as such.
+
+        If cached and not forced, returns cached version. If data_hash changed,
+        recomputes automatically.
         """
 
         if name not in self._registry:
@@ -88,7 +99,10 @@ class FeatureStore:
             raise DataNotFoundError(msg)
 
         defn = self._registry[name]
-        data_hash = self._compute_data_hash(ohlcv)
+        bounded_ohlcv, boundary_end = self._prepare_ohlcv_for_compute(
+            ohlcv, as_of=as_of, window_end=window_end
+        )
+        data_hash = self._compute_data_hash(bounded_ohlcv)
 
         # Check cache
         if not force:
@@ -98,20 +112,44 @@ class FeatureStore:
 
         # Compute
         logger.info("Computing feature: %s", name)
-        result = defn.func(ohlcv)
-
-        # Validate output
-        if "symbol" not in result.columns or "date" not in result.columns:
-            msg = f"Feature {name} must return symbol and date columns"
-            raise DataError(msg)
+        result = defn.func(bounded_ohlcv)
+        result = self._validate_feature_output(name, result, boundary_end)
 
         # Cache
         self._save_cached(name, result, defn.code_hash, data_hash)
 
         # Update catalog
-        self._update_catalog(name, defn, data_hash, len(result))
+        self._update_catalog(
+            name, defn, data_hash, len(result), computed_through=boundary_end
+        )
 
         return result
+
+    def compute_feature_as_of(
+        self,
+        name: str,
+        ohlcv: pd.DataFrame,
+        as_of: date,
+        *,
+        force: bool = False,
+    ) -> pd.DataFrame:
+        """Compute a feature with an explicit point-in-time boundary."""
+        return self.compute_feature(
+            name, ohlcv, as_of=as_of, force=force
+        )
+
+    def compute_feature_window(
+        self,
+        name: str,
+        ohlcv: pd.DataFrame,
+        *,
+        window_end: date,
+        force: bool = False,
+    ) -> pd.DataFrame:
+        """Compute a feature from caller-sliced windowed input."""
+        return self.compute_feature(
+            name, ohlcv, window_end=window_end, force=force
+        )
 
     def get_feature(
         self,
@@ -300,6 +338,8 @@ class FeatureStore:
         defn: FeatureDefinition,
         data_hash: str,
         row_count: int,
+        *,
+        computed_through: date,
     ) -> None:
         """Update feature catalog metadata."""
         from datetime import datetime
@@ -312,6 +352,7 @@ class FeatureStore:
             "data_hash": data_hash,
             "row_count": row_count,
             "dependencies": defn.dependencies,
+            "computed_through": computed_through.isoformat(),
             "updated_at": datetime.now(UTC).isoformat(),
         }
         self._save_catalog(catalog)
@@ -326,6 +367,84 @@ class FeatureStore:
         """Save feature catalog to JSON."""
         self.catalog_path.write_text(
             json.dumps(catalog, indent=2) + "\n"
+        )
+
+    def _prepare_ohlcv_for_compute(
+        self,
+        ohlcv: pd.DataFrame,
+        *,
+        as_of: date | None = None,
+        window_end: date | None = None,
+    ) -> tuple[pd.DataFrame, date]:
+        """Normalize and bound feature input on the right edge."""
+        import pandas as pd
+
+        if (as_of is None) == (window_end is None):
+            msg = (
+                "Feature computation requires exactly one of as_of "
+                "or window_end"
+            )
+            raise DataError(msg)
+
+        if "symbol" not in ohlcv.columns or "date" not in ohlcv.columns:
+            msg = "OHLCV input must contain symbol and date columns"
+            raise DataError(msg)
+
+        boundary_end = as_of if as_of is not None else window_end
+        if boundary_end is None:
+            msg = "Feature computation boundary could not be resolved"
+            raise DataError(msg)
+
+        prepared = ohlcv.copy()
+        prepared["date"] = pd.to_datetime(prepared["date"]).dt.date
+        prepared = prepared.sort_values(["symbol", "date"]).reset_index(
+            drop=True
+        )
+
+        if as_of is not None:
+            return (
+                prepared[prepared["date"] <= as_of]
+                .reset_index(drop=True),
+                boundary_end,
+            )
+
+        future_rows = prepared[prepared["date"] > boundary_end]
+        if not future_rows.empty:
+            max_date = future_rows["date"].max()
+            msg = (
+                "Window-bounded feature input exceeds window_end "
+                f"{boundary_end} (max date {max_date})"
+            )
+            raise DataError(msg)
+
+        return prepared, boundary_end
+
+    def _validate_feature_output(
+        self,
+        name: str,
+        result: pd.DataFrame,
+        boundary_end: date,
+    ) -> pd.DataFrame:
+        """Validate feature output schema and temporal boundary."""
+        import pandas as pd
+
+        if "symbol" not in result.columns or "date" not in result.columns:
+            msg = f"Feature {name} must return symbol and date columns"
+            raise DataError(msg)
+
+        prepared = result.copy()
+        prepared["date"] = pd.to_datetime(prepared["date"]).dt.date
+        future_rows = prepared[prepared["date"] > boundary_end]
+        if not future_rows.empty:
+            max_date = future_rows["date"].max()
+            msg = (
+                f"Feature {name} produced rows beyond boundary "
+                f"{boundary_end} (max date {max_date})"
+            )
+            raise DataError(msg)
+
+        return prepared.sort_values(["symbol", "date"]).reset_index(
+            drop=True
         )
 
 

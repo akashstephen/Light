@@ -326,13 +326,24 @@ class TestRiskReport:
 
 
 class TestEdgeCases:
-    def test_order_with_no_price_info_passes_with_zero_value(self) -> None:
+    def test_market_order_with_no_price_info_is_rejected(self) -> None:
         gw = RiskGateway()
         order = Order(
             symbol="UNKNOWN", side=Side.BUY, quantity=10, limit_price=None
         )
         portfolio = _make_portfolio()
-        # No ValueError — returns 0.0 value, passes risk checks
+        result = gw.check_order(order, portfolio)
+        assert result.passed is False
+        assert any("no price reference" in reason.lower() for reason in result.reasons)
+
+    def test_market_order_with_existing_position_price_passes(self) -> None:
+        gw = RiskGateway(limits=RiskLimits(max_position_pct=1.0))
+        order = Order(
+            symbol="RELIANCE", side=Side.BUY, quantity=10, limit_price=None
+        )
+        portfolio = _make_portfolio(
+            positions=(_make_position(symbol="RELIANCE", current_price=2500.0),)
+        )
         result = gw.check_order(order, portfolio)
         assert result.passed is True
 

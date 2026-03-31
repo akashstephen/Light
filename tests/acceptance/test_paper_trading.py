@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from light.core.types import (
+    Exchange,
     Order,
     OrderType,
     PortfolioState,
@@ -392,3 +393,56 @@ class TestPaperTradingPipeline:
         assert status["orders_filled"] == 2
         assert status["orders_rejected"] == 1
         assert status["open_positions"] == 2
+
+    def test_market_order_without_price_reference_is_rejected(self) -> None:
+        """Unpriced market orders should fail fast before paper execution."""
+        engine, _, tracker, _, _ = _pipeline()
+        port = _portfolio()
+
+        signal = Order(
+            symbol="RELIANCE",
+            side=Side.BUY,
+            quantity=100,
+            order_type=OrderType.MARKET,
+            limit_price=None,
+        )
+
+        reports = engine.process_signals(signals=[signal], portfolio=port)
+
+        assert reports[0].accepted is False
+        assert "no price reference" in reports[0].rejection_reason.lower()
+        assert tracker.get_position("RELIANCE") is None
+
+    def test_partial_fill_uses_quote_and_tracks_filled_quantity(self) -> None:
+        """Paper fills can be quote-driven and partial when liquidity is capped."""
+        engine, broker, tracker, _, _ = _pipeline()
+        broker.set_quote(
+            "RELIANCE",
+            Exchange.NSE,
+            last=150.0,
+            bid=149.5,
+            ask=150.5,
+        )
+        broker.set_available_quantity("RELIANCE", Exchange.NSE, 40)
+        port = _portfolio()
+
+        signal = Order(
+            symbol="RELIANCE",
+            side=Side.BUY,
+            quantity=100,
+            order_type=OrderType.MARKET,
+            limit_price=None,
+            strategy_id="test",
+        )
+
+        reports = engine.process_signals(signals=[signal], portfolio=port)
+
+        assert reports[0].accepted is True
+        assert reports[0].fill_quantity == 40
+        assert reports[0].fill_price == 150.5
+        assert reports[0].cost is not None
+
+        pos = tracker.get_position("RELIANCE")
+        assert pos is not None
+        assert pos.quantity == 40
+        assert pos.avg_price == 150.5

@@ -144,14 +144,15 @@ drawdown_gate:   result.max_drawdown <= 0.20
 profit_gate:     result.profit_factor >= 1.2
 regime_gate:     result.worst_regime_sharpe >= 0.3
 stability_gate:  result.param_sensitivity_cv <= 0.30
-significance_gate: result.n_trades >= 100
+significance_gate: result.n_trades >= 100 and result.deflated_sharpe >= 0.95
+walk_forward_gate: result.passes_walk_forward and result.effective_oos_windows >= 3
 ```
 
 ### Autonomous Research Loop
 ```
 1. Dequeue highest-priority hypothesis
 2. Run fixed-window backtest (max 300s compute budget)
-3. Evaluate against immutable gates
+3. Evaluate against immutable gates, including walk-forward evidence and DSR
 4. If all gates pass: mark passed, generate 3 mutation children, enqueue
 5. If any gate fails: mark failed, run postmortem extractor, archive
 6. Log ExperimentFingerprint for reproducibility

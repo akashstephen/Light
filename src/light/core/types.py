@@ -255,14 +255,23 @@ class PortfolioState:
     cash: float
     positions: tuple[Position, ...]
     date: date | None = None
+    realized_pnl: float = 0.0
 
     @property
     def position_value(self) -> float:
         return sum(p.market_value for p in self.positions)
 
     @property
+    def unrealized_pnl(self) -> float:
+        return sum(p.unrealized_pnl for p in self.positions)
+
+    @property
     def total_equity(self) -> float:
         return self.cash + self.position_value
+
+    @property
+    def net_pnl(self) -> float:
+        return self.realized_pnl + self.unrealized_pnl
 
 
 # ── Backtest Types ───────────────────────────────────────────────────────────

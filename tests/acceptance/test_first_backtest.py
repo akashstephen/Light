@@ -364,6 +364,14 @@ class TestAntifraud:
 
         # Use DoNothingStrategy factory (zero alpha)
         class DoNothing:
+            def fit(
+                self,
+                data: pd.DataFrame,
+                train_start: date,
+                train_end: date,
+            ) -> None:
+                assert data["date"].max() <= train_end
+
             @property
             def strategy_id(self) -> str:
                 return "do_nothing"

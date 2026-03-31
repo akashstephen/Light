@@ -7,7 +7,7 @@
 | **Priority** | P1 Critical Path |
 | **Effort** | 1 week |
 | **Architecture Refs** | Section 7.2 — Canonical Universe Layer |
-| **Status** | `[ ]` Not Started |
+| **Status** | `[~]` In Progress |
 
 ## Purpose
 
@@ -20,7 +20,9 @@ Maintain point-in-time index membership for Nifty 50/200/500. Prevents survivors
 - Membership change tracking (additions, removals, dates)
 - Query interface: "which stocks were in Nifty 200 on 2019-03-15?"
 - Delisted stocks included in historical membership
-- Storage as Parquet with date/index/symbol columns
+- Canonical PIT membership history derived from dated constituent snapshots
+- Legacy change-log compatibility for existing universe files
+- Storage as Parquet with historical symbols and optional ISIN identity
 
 ### Out of Scope (Deferred)
 - Sector/industry index membership (Nifty IT, Nifty Bank, etc.)
@@ -49,21 +51,30 @@ Maintain point-in-time index membership for Nifty 50/200/500. Prevents survivors
 ```python
 class UniverseManager:
     def get_members(self, index: str, as_of: date) -> list[str]:
-        """Return ISINs of index members on a given date."""
+        """Return historical symbols of index members on a given date."""
 
     def is_member(self, symbol: str, index: str, as_of: date) -> bool:
         """Check if a symbol was in an index on a given date."""
 
+    def get_member_records(self, index: str, as_of: date) -> pd.DataFrame:
+        """Return active membership rows with symbol and ISIN identity."""
+
     def get_changes(self, index: str, start: date, end: date) -> pd.DataFrame:
         """Return additions/removals in a date range."""
+
+    def load_snapshot_csv(self, index: str, csv_path: Path | str) -> int:
+        """Load dated full-member snapshots and derive PIT history."""
 ```
 
 ## Key Design Decisions
 
 1. **Point-in-time is mandatory** — never apply today's index list to historical data.
-2. **Store membership changes, not snapshots** — more compact, easier to audit. Reconstruct membership at any date by replaying changes.
+2. **Prefer snapshot-derived PIT history** — real vendors often supply dated full
+   constituent snapshots, so the canonical path is snapshot ingestion followed
+   by interval history derivation.
 3. **Source**: NSE index historical data, periodic announcements, or paid vendor. Supplement with Wayback Machine if needed.
-4. **ISIN-based** — membership uses ISIN (from M-02), not NSE symbol, to handle name changes.
+4. **ISIN-backed where possible** — keep historical symbols for tradeability,
+   but preserve ISIN identity (from M-02) to prevent rename leakage.
 
 ## Acceptance Criteria
 

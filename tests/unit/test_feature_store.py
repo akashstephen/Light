@@ -71,6 +71,13 @@ def _bad_feature(df: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame({"value": [1, 2, 3]})
 
 
+def _future_close_feature(df: pd.DataFrame) -> pd.DataFrame:
+    """Intentionally unsafe feature that peeks one row ahead."""
+    result = df[["symbol", "date"]].copy()
+    result["next_close"] = df.groupby("symbol")["close"].shift(-1)
+    return result.dropna()
+
+
 # ── Registration Tests ───────────────────────────────────────────────────────
 
 
@@ -100,44 +107,53 @@ class TestCompute:
     def test_compute_and_cache(self, fs: FeatureStore) -> None:
         fs.register_feature("co_ratio", _simple_feature)
         ohlcv = _make_ohlcv(days=50)
+        as_of = ohlcv["date"].max()
 
-        result = fs.compute_feature("co_ratio", ohlcv)
+        result = fs.compute_feature_as_of("co_ratio", ohlcv, as_of=as_of)
         assert "co_ratio" in result.columns
         assert len(result) == len(ohlcv)
 
         # Second call should use cache
-        cached = fs.compute_feature("co_ratio", ohlcv)
+        cached = fs.compute_feature_as_of("co_ratio", ohlcv, as_of=as_of)
         assert len(cached) == len(result)
 
     def test_compute_unregistered_raises(self, fs: FeatureStore) -> None:
         ohlcv = _make_ohlcv(days=10)
         with pytest.raises(DataNotFoundError, match="not registered"):
-            fs.compute_feature("nonexistent", ohlcv)
+            fs.compute_feature_as_of(
+                "nonexistent", ohlcv, as_of=ohlcv["date"].max()
+            )
 
     def test_bad_feature_raises(self, fs: FeatureStore) -> None:
         fs.register_feature("bad", _bad_feature)
         ohlcv = _make_ohlcv(days=10)
         with pytest.raises(DataError, match="symbol and date"):
-            fs.compute_feature("bad", ohlcv)
+            fs.compute_feature_as_of("bad", ohlcv, as_of=ohlcv["date"].max())
 
     def test_force_recompute(self, fs: FeatureStore) -> None:
         fs.register_feature("co_ratio", _simple_feature)
         ohlcv = _make_ohlcv(days=30)
+        as_of = ohlcv["date"].max()
 
-        fs.compute_feature("co_ratio", ohlcv)
-        result = fs.compute_feature("co_ratio", ohlcv, force=True)
+        fs.compute_feature_as_of("co_ratio", ohlcv, as_of=as_of)
+        result = fs.compute_feature_as_of(
+            "co_ratio", ohlcv, as_of=as_of, force=True
+        )
         assert len(result) == len(ohlcv)
 
     def test_catalog_updated(self, fs: FeatureStore) -> None:
         fs.register_feature(
             "co_ratio", _simple_feature, description="test feature"
         )
-        fs.compute_feature("co_ratio", _make_ohlcv(days=30))
+        ohlcv = _make_ohlcv(days=30)
+        as_of = ohlcv["date"].max()
+        fs.compute_feature_as_of("co_ratio", ohlcv, as_of=as_of)
 
         features = fs.list_features()
         assert len(features) == 1
         assert features[0]["name"] == "co_ratio"
         assert features[0]["description"] == "test feature"
+        assert features[0]["computed_through"] == as_of.isoformat()
         assert "updated_at" in features[0]
 
     def test_data_hash_changes_when_middle_row_changes(self, fs: FeatureStore) -> None:
@@ -145,6 +161,66 @@ class TestCompute:
         modified = ohlcv.copy()
         modified.loc[len(modified) // 2, "close"] += 1.23
         assert fs._compute_data_hash(ohlcv) != fs._compute_data_hash(modified)
+
+    def test_compute_requires_explicit_boundary(
+        self, fs: FeatureStore
+    ) -> None:
+        fs.register_feature("co_ratio", _simple_feature)
+        ohlcv = _make_ohlcv(days=10)
+
+        with pytest.raises(
+            DataError, match="exactly one of as_of or window_end"
+        ):
+            fs.compute_feature("co_ratio", ohlcv)
+
+    def test_compute_as_of_filters_future_rows(
+        self, fs: FeatureStore
+    ) -> None:
+        fs.register_feature("co_ratio", _simple_feature)
+        ohlcv = _make_ohlcv(days=20)
+        as_of = ohlcv["date"].iloc[7]
+
+        result = fs.compute_feature_as_of("co_ratio", ohlcv, as_of=as_of)
+
+        assert not result.empty
+        assert result["date"].max() <= as_of
+
+    def test_compute_window_rejects_future_rows(
+        self, fs: FeatureStore
+    ) -> None:
+        fs.register_feature("co_ratio", _simple_feature)
+        ohlcv = _make_ohlcv(days=15)
+
+        with pytest.raises(DataError, match="exceeds window_end"):
+            fs.compute_feature_window(
+                "co_ratio", ohlcv, window_end=ohlcv["date"].iloc[5]
+            )
+
+    def test_compute_window_accepts_bounded_input(
+        self, fs: FeatureStore
+    ) -> None:
+        fs.register_feature("co_ratio", _simple_feature)
+        ohlcv = _make_ohlcv(days=15).iloc[:6].copy()
+        window_end = ohlcv["date"].max()
+
+        result = fs.compute_feature_window(
+            "co_ratio", ohlcv, window_end=window_end
+        )
+
+        assert len(result) == len(ohlcv)
+        assert result["date"].max() == window_end
+
+    def test_as_of_prevents_future_row_leakage(
+        self, fs: FeatureStore
+    ) -> None:
+        fs.register_feature("next_close", _future_close_feature)
+        ohlcv = _make_ohlcv(symbols=["RELIANCE"], days=5)
+        as_of = ohlcv["date"].iloc[2]
+
+        result = fs.compute_feature_as_of("next_close", ohlcv, as_of=as_of)
+
+        assert set(result["date"]) == {ohlcv["date"].iloc[0], ohlcv["date"].iloc[1]}
+        assert as_of not in set(result["date"])
 
 
 # ── get_feature Tests ────────────────────────────────────────────────────────
@@ -154,7 +230,9 @@ class TestGetFeature:
     def test_retrieve_computed_feature(self, fs: FeatureStore) -> None:
         fs.register_feature("co_ratio", _simple_feature)
         ohlcv = _make_ohlcv(symbols=["RELIANCE", "INFY"], days=100)
-        fs.compute_feature("co_ratio", ohlcv)
+        fs.compute_feature_as_of(
+            "co_ratio", ohlcv, as_of=ohlcv["date"].max()
+        )
 
         result = fs.get_feature(
             "co_ratio",
@@ -217,7 +295,9 @@ class TestInvalidate:
     def test_invalidate_clears_cache(self, fs: FeatureStore) -> None:
         fs.register_feature("co_ratio", _simple_feature)
         ohlcv = _make_ohlcv(days=30)
-        fs.compute_feature("co_ratio", ohlcv)
+        fs.compute_feature_as_of(
+            "co_ratio", ohlcv, as_of=ohlcv["date"].max()
+        )
 
         assert fs.invalidate("co_ratio")
         # After invalidation, get_feature should fail (no data files)

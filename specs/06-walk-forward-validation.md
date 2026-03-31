@@ -7,7 +7,7 @@
 | **Priority** | P1 Critical Path |
 | **Effort** | 1 week |
 | **Architecture Refs** | Section 11 — Statistical Validation |
-| **Status** | `[ ]` Not Started |
+| **Status** | `[~]` Hardened |
 
 ## Purpose
 
@@ -17,13 +17,14 @@ Walk-forward out-of-sample testing framework. The gate that decides whether a st
 
 ### In Scope
 - Rolling walk-forward analysis with configurable train/test/step windows
-- OOS/IS split enforcement
+- Explicit strategy `fit(...)` phase on train data before OOS evaluation
+- OOS/IS split enforcement with configurable embargo
 - Per-window BacktestResult collection
 - Aggregate OOS metrics
-- Bootstrap confidence intervals (10,000 resamples on monthly returns)
+- Dependency-aware confidence intervals on pooled OOS daily returns
 - Parameter sensitivity sweep (vary N parameters, check sign stability)
 - Cost sensitivity analysis (run at 1x, 1.5x, 2x cost multiplier)
-- Minimum acceptance thresholds (configurable, default: OOS Sharpe 95% CI lower bound > 0.3)
+- Minimum acceptance thresholds (configurable, default: aggregate OOS Sharpe > 0.3, CI lower bound > 0, DSR > 0.95)
 
 ### Out of Scope (Deferred)
 - Purged cross-validation
@@ -51,47 +52,58 @@ Walk-forward out-of-sample testing framework. The gate that decides whether a st
 ```python
 @dataclass(frozen=True)
 class WalkForwardConfig:
-    train_window_years: int    # e.g., 7
-    test_window_years: int     # e.g., 1
-    step_months: int           # e.g., 6
-    min_trades_per_window: int # e.g., 20
-    bootstrap_samples: int     # e.g., 10000
-    cost_multipliers: tuple[float, ...] # e.g., (1.0, 1.5, 2.0)
-    param_variations: dict     # param_name → list of values to sweep
+    min_train_days: int
+    test_days: int
+    step_days: int
+    embargo_days: int
+    bootstrap_samples: int
+    bootstrap_block_size: int
+    min_independent_windows: int
+    n_strategies_tested: int
+    min_deflated_sharpe: float
+    risk_free_rate: float
 
 @dataclass(frozen=True)
 class WalkForwardResult:
-    per_window_results: list[BacktestResult]
-    oos_aggregate_metrics: dict       # Sharpe, CAGR, max_dd from OOS only
-    bootstrap_ci: dict                # {"sharpe_95_lower": X, "sharpe_95_upper": Y}
-    param_sensitivity: pd.DataFrame   # param_value × metric grid
-    cost_sensitivity: dict            # cost_multiplier → metrics
-    passes_gate: bool                 # True if meets minimum acceptance
+    windows: tuple[WalkForwardWindow, ...]
+    evaluation_window_ids: tuple[int, ...]
+    effective_window_count: int
+    mean_oos_return: float
+    mean_oos_sharpe: float
+    aggregate_oos_sharpe: float
+    sharpe_ci_lower: float
+    sharpe_ci_upper: float
+    deflated_sharpe: float
+    passes_gate: bool
+    gate_reasons: tuple[str, ...]
 
 class WalkForwardAnalyzer:
     def run(self, strategy_factory, config: WalkForwardConfig) -> WalkForwardResult:
         """Run full walk-forward analysis. strategy_factory creates
-        a fresh strategy instance per window (no state leakage)."""
+        a fresh strategy instance per window with explicit fit/evaluate
+        separation."""
 ```
 
 ## Key Design Decisions
 
-1. **Rolling walk-forward**: Slide train/test windows forward. Default: 7yr train, 1yr test, 6mo step. This produces ~6-8 OOS windows over 10 years of data.
-2. **Fresh strategy per window**: `strategy_factory` creates a new instance per window. No state leakage between windows.
-3. **Bootstrap CI on monthly returns**: Resample monthly OOS returns 10,000 times. Compute 95% CI on Sharpe. If lower bound < 0.3, reject.
-4. **Parameter sensitivity**: Vary lookback, threshold, rebalance freq within reasonable ranges. If sign of Sharpe changes, strategy is fragile → reject.
-5. **Cost sensitivity**: If strategy is unprofitable at 1.5x costs, it's too fragile for live deployment.
-6. **Gate is binary**: passes_gate is True/False. No "maybe." Either the evidence supports deployment or it doesn't.
+1. **Explicit train/evaluate contract**: walk-forward validation now requires strategies to implement `fit(data, train_start, train_end)` so train-only fitting is enforceable rather than implied.
+2. **Conservative defaults**: default `step_days == test_days`, and `embargo_days` inserts a gap between train and test.
+3. **Independent inference set**: gates are computed on a non-overlapping OOS subset, even if a caller requests denser overlapping windows.
+4. **Block bootstrap on daily returns**: confidence intervals are derived from pooled OOS daily returns using a block bootstrap, not a naïve iid bootstrap on a handful of window Sharpes.
+5. **Multiple-testing control**: promotion now includes deflated Sharpe with explicit `n_strategies_tested`.
+6. **Gate is binary**: `passes_gate` is still strict True/False, but it now fails closed on insufficient independent evidence.
 
 ## Acceptance Criteria
 
 - [ ] Walk-forward produces per-window OOS results for 10+ year backtest
-- [ ] Bootstrap CI computed (verified against manual calculation or statsmodels)
+- [ ] Block-bootstrap CI computed on pooled OOS returns
 - [ ] A known-overfit strategy (random signal) is correctly rejected (passes_gate = False)
 - [ ] A known-robust strategy (momentum on Nifty) passes gates if edge is real
+- [ ] Strategies without `fit(...)` are rejected by walk-forward validation
+- [ ] Overlapping windows do not inflate gate evidence because inference uses an independent OOS subset
 - [ ] Parameter sweep produces sensitivity heatmap
 - [ ] Cost sensitivity shows metrics at 1x, 1.5x, 2x costs
-- [ ] No data leakage between train/test windows (fresh strategy per window)
+- [ ] No data leakage between train/test windows (explicit fit/evaluate separation)
 
 ## Risks
 
@@ -99,7 +111,7 @@ class WalkForwardAnalyzer:
 |------|-------------|------------|
 | Walk-forward windows too short for Indian market regimes | MEDIUM | Use 7yr train minimum. If data < 10yr, use 5yr train / 6mo test. |
 | Overfitting the walk-forward parameters themselves | LOW | Use standard academic configurations. Don't optimize window sizes. |
-| Bootstrap CI misleading for non-normal returns | MEDIUM | Supplement with parametric tests if returns are highly skewed. |
+| Bootstrap CI misleading for non-normal returns | MEDIUM | Use block bootstrap, DSR, and fail closed on too few independent windows. |
 
 ## Architecture References
 

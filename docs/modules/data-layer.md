@@ -435,27 +435,54 @@ class Symbol:
 **Module:** `light.data.universe_manager`
 **Implements:** `UniverseManagerProtocol`
 
-Point-in-time index membership tracker. Stores membership as a change log (ADD/REMOVE actions, not full snapshots), which avoids survivorship bias by allowing exact reconstruction of any index on any historical date.
+Point-in-time index membership tracker. `UniverseManager` now supports two
+storage formats:
+
+- **Canonical PIT history** at `data/clean/universes/{index}_history.parquet`
+  with inclusive `effective_from` / `effective_to` intervals, historical
+  symbols, and optional ISINs.
+- **Legacy change logs** at `data/clean/universes/{index}.parquet` with
+  `ADD` / `REMOVE` events.
+
+Historical queries prefer the canonical PIT history when it exists and fall
+back to the legacy change log for backward compatibility.
 
 ### Data Format
 
-Change logs are stored as Parquet at `data/clean/universes/{index}.parquet` using the `CHANGE_LOG_SCHEMA`:
+Preferred PIT history is stored as Parquet at
+`data/clean/universes/{index}_history.parquet` using the
+`MEMBERSHIP_HISTORY_SCHEMA`:
+
+| Column | Type | Values |
+|---|---|---|
+| `effective_from` | `date32` | First date the row is active |
+| `effective_to` | `date32` | Last active date, nullable for current members |
+| `symbol` | `string` | Historical NSE symbol valid for that interval |
+| `isin` | `string` | Optional stable identity key |
+
+Legacy change logs remain supported at `data/clean/universes/{index}.parquet`
+using the `CHANGE_LOG_SCHEMA`:
 
 | Column | Type | Values |
 |---|---|---|
 | `date` | `date32` | Date of membership change |
 | `symbol` | `string` | NSE symbol |
+| `isin` | `string` | Optional stable identity key |
 | `action` | `string` | `"ADD"` or `"REMOVE"` |
 
 ### Constructor
 
 ```python
-UniverseManager(data_dir: Path | str = "data/clean")
+UniverseManager(
+    data_dir: Path | str = "data/clean",
+    symbol_master: SymbolMasterProtocol | None = None,
+)
 ```
 
 | Parameter | Description |
 |---|---|
 | `data_dir` | Root directory. Universe files go to `{data_dir}/universes/`. |
+| `symbol_master` | Optional identity layer used to validate/fill ISINs and keep rename continuity stable. |
 
 ### Public Methods
 
@@ -469,6 +496,9 @@ Get index constituents as of a specific date. Replays the change log from the ea
 
 **Raises:** `DataNotFoundError` if no data exists for the index.
 
+If canonical PIT history is present, membership is resolved from interval rows
+instead of replaying the legacy change log.
+
 #### `is_member`
 
 ```python
@@ -476,6 +506,19 @@ def is_member(self, symbol: str, index: str, as_of: date) -> bool
 ```
 
 Check whether a symbol was a member of the given index on a specific date.
+
+When ISIN-backed history is available, `is_member()` also understands canonical
+identity lookups, not just the literal stored historical symbol.
+
+#### `get_member_records`
+
+```python
+def get_member_records(self, index: str, as_of: date) -> pd.DataFrame
+```
+
+Return the active PIT membership rows for `as_of`, including historical
+`symbol`, optional `isin`, and interval bounds when canonical PIT history is
+available.
 
 #### `get_changes`
 
@@ -488,7 +531,12 @@ def get_changes(
 ) -> pd.DataFrame
 ```
 
-Get all membership changes for an index within a date range. Returns a DataFrame with columns `date`, `symbol`, `action`.
+Get all membership changes for an index within a date range. Returns a
+DataFrame with columns `date`, `symbol`, `isin`, `action`.
+
+When the source is canonical PIT history, membership changes are derived from
+interval boundaries. Pure symbol renames on the same ISIN do **not** emit fake
+remove/add churn.
 
 #### `available_indices`
 
@@ -507,6 +555,32 @@ def load_membership_csv(self, index: str, csv_path: Path | str) -> int
 Bulk-load membership changes from a CSV file. The CSV must have columns `date`, `symbol`, `action`.
 
 **Returns:** Number of records loaded.
+
+An optional `isin` column is accepted and validated when a `SymbolMaster` is
+configured.
+
+#### `load_snapshot_csv`
+
+```python
+def load_snapshot_csv(self, index: str, csv_path: Path | str) -> int
+```
+
+Load full constituent snapshots from a CSV with at least `date` and `symbol`
+columns. Each distinct date is treated as a full universe snapshot and is
+converted into canonical PIT membership history.
+
+#### `load_membership_snapshots`
+
+```python
+def load_membership_snapshots(
+    self,
+    index: str,
+    snapshots: pd.DataFrame,
+) -> int
+```
+
+Programmatic version of `load_snapshot_csv()`. Useful when vendor or test data
+already exists in a DataFrame.
 
 #### `set_initial_members`
 

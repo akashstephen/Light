@@ -9,6 +9,13 @@ class LightError(Exception):
     """Base exception for all Light errors."""
 
 
+# ── Shared Accounting ─────────────────────────────────────────────────────────
+
+
+class AccountingError(LightError):
+    """Error in shared portfolio accounting or ledger state."""
+
+
 # ── Data Layer ───────────────────────────────────────────────────────────────
 
 

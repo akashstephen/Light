@@ -18,6 +18,8 @@ from datetime import UTC, datetime
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
+from light.backtest.walk_forward import deflated_sharpe_ratio
+
 if TYPE_CHECKING:
     from pathlib import Path
 
@@ -103,6 +105,8 @@ class GateThresholds:
     min_worst_regime_sharpe: float = 0.3
     max_param_sensitivity_cv: float = 0.30
     min_trades_for_significance: int = 100
+    min_effective_oos_windows: int = 3
+    min_deflated_sharpe: float = 0.95
 
 
 @dataclass(frozen=True)
@@ -115,6 +119,9 @@ class GateResult:
     regime_gate: bool
     stability_gate: bool
     significance_gate: bool
+    walk_forward_gate: bool
+    deflated_sharpe: float
+    failure_reasons: tuple[str, ...] = ()
 
     @property
     def all_passed(self) -> bool:
@@ -125,6 +132,7 @@ class GateResult:
             and self.regime_gate
             and self.stability_gate
             and self.significance_gate
+            and self.walk_forward_gate
         )
 
 
@@ -166,6 +174,13 @@ class BacktestMetricsSummary:
     worst_regime_sharpe: float = 0.0
     param_sensitivity_cv: float = 0.0
     n_trades: int = 0
+    passes_walk_forward: bool = False
+    effective_oos_windows: int = 0
+    n_strategies_tested: int = 1
+    n_observations: int = 0
+    return_skewness: float = 0.0
+    return_kurtosis: float = 3.0
+    deflated_sharpe: float | None = None
 
 
 # ── Anti-Garbage Controls ────────────────────────────────────────────────────
@@ -456,13 +471,85 @@ class HypothesisDiscoveryEngine:
 
     def evaluate_gates(self, metrics: BacktestMetricsSummary) -> GateResult:
         """Evaluate backtest metrics against immutable gates."""
+        sharpe_gate = (
+            metrics.sharpe_after_costs >= self.gates.min_sharpe_after_costs
+        )
+        drawdown_gate = metrics.max_drawdown <= self.gates.max_drawdown
+        profit_factor_gate = (
+            metrics.profit_factor >= self.gates.min_profit_factor
+        )
+        regime_gate = (
+            metrics.worst_regime_sharpe >= self.gates.min_worst_regime_sharpe
+        )
+        stability_gate = (
+            metrics.param_sensitivity_cv <= self.gates.max_param_sensitivity_cv
+        )
+        dsr = (
+            metrics.deflated_sharpe
+            if metrics.deflated_sharpe is not None
+            else deflated_sharpe_ratio(
+                observed_sr=metrics.sharpe_after_costs,
+                n_strategies_tested=metrics.n_strategies_tested,
+                n_observations=metrics.n_observations,
+                skewness=metrics.return_skewness,
+                kurtosis=metrics.return_kurtosis,
+            )
+        )
+        significance_gate = (
+            metrics.n_trades >= self.gates.min_trades_for_significance
+            and dsr >= self.gates.min_deflated_sharpe
+        )
+        walk_forward_gate = (
+            metrics.passes_walk_forward
+            and metrics.effective_oos_windows
+            >= self.gates.min_effective_oos_windows
+        )
+        failure_reasons: list[str] = []
+        if not sharpe_gate:
+            failure_reasons.append(
+                "Sharpe after costs below immutable threshold"
+            )
+        if not drawdown_gate:
+            failure_reasons.append("Max drawdown exceeds immutable threshold")
+        if not profit_factor_gate:
+            failure_reasons.append("Profit factor below immutable threshold")
+        if not regime_gate:
+            failure_reasons.append(
+                "Worst-regime Sharpe below immutable threshold"
+            )
+        if not stability_gate:
+            failure_reasons.append(
+                "Parameter sensitivity exceeds immutable threshold"
+            )
+        if metrics.n_trades < self.gates.min_trades_for_significance:
+            failure_reasons.append(
+                "Insufficient trades for statistical significance"
+            )
+        if dsr < self.gates.min_deflated_sharpe:
+            failure_reasons.append(
+                f"Deflated Sharpe {dsr:.2%} below required "
+                f"{self.gates.min_deflated_sharpe:.0%}"
+            )
+        if not metrics.passes_walk_forward:
+            failure_reasons.append("Walk-forward validation did not pass")
+        elif (
+            metrics.effective_oos_windows
+            < self.gates.min_effective_oos_windows
+        ):
+            failure_reasons.append(
+                "Insufficient independent walk-forward windows"
+            )
+
         return GateResult(
-            sharpe_gate=metrics.sharpe_after_costs >= self.gates.min_sharpe_after_costs,
-            drawdown_gate=metrics.max_drawdown <= self.gates.max_drawdown,
-            profit_factor_gate=metrics.profit_factor >= self.gates.min_profit_factor,
-            regime_gate=metrics.worst_regime_sharpe >= self.gates.min_worst_regime_sharpe,
-            stability_gate=metrics.param_sensitivity_cv <= self.gates.max_param_sensitivity_cv,
-            significance_gate=metrics.n_trades >= self.gates.min_trades_for_significance,
+            sharpe_gate=sharpe_gate,
+            drawdown_gate=drawdown_gate,
+            profit_factor_gate=profit_factor_gate,
+            regime_gate=regime_gate,
+            stability_gate=stability_gate,
+            significance_gate=significance_gate,
+            walk_forward_gate=walk_forward_gate,
+            deflated_sharpe=dsr,
+            failure_reasons=tuple(failure_reasons),
         )
 
     # ── Generators ───────────────────────────────────────────────────────

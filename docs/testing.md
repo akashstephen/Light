@@ -52,7 +52,9 @@ Each module has a corresponding test file. Tests use **fake implementations** (n
 | `test_errors.py` | `light.core.errors` | 5 | Exception hierarchy |
 | `test_cost_engine.py` | `light.costs.engine` | 17 | 5 hand-calculated trade validations, STT side rules, GST on fees only |
 | `test_data_ingestion.py` | `light.data.ingester` | 30 | Bhavcopy parsing, QC checks, dedup |
+| `test_bootstrap_ohlcv.py` | `light.data.bootstrap_ohlcv` | 5 | Historical bootstrap orchestration, error aggregation, CLI failure signaling |
 | `test_symbol_master.py` | `light.data.symbol_master` | 17 | ISIN lookup, corporate actions, historical names |
+| `test_icici_security_master.py` | `light.data.icici_security_master` | 3 | ICICI bootstrap parsing, filtering, metadata-preserving merges |
 | `test_universe_manager.py` | `light.data.universe_manager` | 19 | Point-in-time membership, change log replay |
 | `test_backtest_engine.py` | `light.backtest.engine` | 21 | No-lookahead, accounting identity, cost integration |
 | `test_walk_forward.py` | `light.backtest.walk_forward` | 13 | Expanding windows, bootstrap CIs |

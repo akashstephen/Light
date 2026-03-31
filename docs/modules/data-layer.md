@@ -182,6 +182,23 @@ Run six data quality checks on the cleaned dataset:
 
 **Returns:** `QCReport` with `checks_passed`, `checks_failed`, `warnings`, `errors`, and a `passed` property.
 
+### Historical Bootstrap Runner
+
+For a runnable end-to-end bootstrap over a real date range:
+
+```bash
+uv run python -m light.data.bootstrap_ohlcv \
+  --start 2024-01-01 \
+  --end 2024-12-31 \
+  --data-dir data
+```
+
+This wraps `DataIngester.ingest_date_range()` and runs `run_qc()` by default.
+Use `--skip-qc` if you want ingestion only.
+The command exits non-zero when any trading day fails to ingest or when QC fails,
+and prints the failed day/QC errors so automation does not silently succeed on a
+bad bootstrap.
+
 ### BhavcopyDownloader
 
 Helper class for fetching raw CSV files from NSE.
@@ -277,6 +294,40 @@ def save(self) -> None
 ```
 
 Persist the in-memory symbol registry back to the JSON master file.
+
+### Bootstrapping from ICICI SecurityMaster.zip
+
+Light can bootstrap a **minimal** `config/instruments/symbol_master.json` from
+ICICI Direct's daily security-master archive:
+
+```bash
+uv run python -m light.data.icici_security_master
+```
+
+Or from an already-downloaded archive:
+
+```bash
+uv run python -m light.data.icici_security_master \
+  --archive-path /path/to/SecurityMaster.zip \
+  --master-file config/instruments/symbol_master.json
+```
+
+The importer reads `NSEScripMaster.txt`, keeps NSE equity rows with series
+`EQ` or `BE`, and maps:
+
+| ICICI field | Light field |
+|---|---|
+| `ExchangeCode` | `nse_symbol` |
+| `ISINCode` | `isin` |
+| `CompanyName` | `name` |
+
+Reruns merge on ISIN and preserve richer local metadata such as `sector`,
+`previous_symbols`, older unmatched symbols, and any manually-curated listing or
+delisting dates when the ICICI file leaves those fields blank.
+
+> **Important:** This bootstrap is enough to close the immediate symbol-identity
+> gap for equity backtests, but it does **not** populate sector/industry,
+> corporate-action history, or point-in-time index membership.
 
 #### `save_adjustment_factors`
 

@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from datetime import date
-
     from light.core.types import Order, PortfolioState
 
 
@@ -54,8 +53,7 @@ class RiskGateway:
         current_date: date | None = None,
     ) -> RiskCheckResult:
         """Run all risk checks and return a pass/fail result with reasons."""
-        if current_date is not None:
-            self._maybe_reset_daily(current_date)
+        self._maybe_reset_daily(current_date or date.today())
 
         reasons: list[str] = []
 
@@ -130,6 +128,9 @@ class RiskGateway:
     ) -> None:
         equity = portfolio.total_equity
         if equity <= 0:
+            reasons.append(
+                f"Portfolio equity {equity:.2f} is non-positive; cannot assess concentration"
+            )
             return
 
         existing_value = 0.0

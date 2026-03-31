@@ -3,6 +3,11 @@
 This document details every mathematical change being made to the Light platform,
 with full citations, verification formulas, and reasoning for each fix.
 
+> Status note (2026-03-31): Parts A and B capture the broader protocol-informed
+> hardening program, including some items that remain design targets. Part C
+> below documents the antigravity-audited fixes that are implemented and
+> verified in the current branch.
+
 ---
 
 ## Part A: Numerical Bug Fixes (HIGH Severity)
@@ -792,6 +797,186 @@ validation must pass "structural verification" — the deflated Sharpe ratio is
 exactly this: verifying that observed performance isn't an artifact of the
 number of strategies tested. The walk-forward becomes a statistically rigorous
 falsification gate rather than a naïve threshold check.
+
+---
+
+## Part C: Antigravity Audit Addendum (Implemented 2026-03-31)
+
+### C1. Risk Gateway - Fail Closed on Non-Positive Equity
+
+**File:** `src/light/execution/risk_gateway.py`
+
+**Change:** `_check_position_concentration()` now rejects orders when
+`portfolio.total_equity <= 0` instead of silently skipping the concentration
+check.
+
+**Reasoning:** Concentration is a ratio with equity in the denominator. When the
+denominator is non-positive, the risk metric is undefined and allowing the order
+through removes a safety control exactly when portfolio state is already
+degraded. The correct posture is to fail closed and surface an explicit
+rejection reason.
+
+**Verification:** Regression tests now assert that orders are rejected with a
+clear reason when equity is zero or negative.
+
+**Citation:** Saltzer, J.H. and Schroeder, M.D. (1975). "The Protection of
+Information in Computer Systems." *Proceedings of the IEEE*, 63(9), 1278-1308.
+("fail-safe defaults")
+
+---
+
+### C2. Config Loader - Fail-Fast Validation at Startup
+
+**File:** `src/light/core/config.py`
+
+**Change:** `load_config()` now returns `_validate_config(config)`, so the
+merged config is validated before it is handed to the rest of the system.
+Validation covers platform mode/log level, non-empty string paths/timezone,
+positive broker integers, supported risk/cost percentage ranges, and drawdown
+ordering.
+
+**Reasoning:** Configuration mistakes are cheapest and safest to detect at
+startup. Silent acceptance is especially dangerous in a trading platform
+because the process can continue under incorrect operational assumptions.
+
+**Verification:** Regression tests cover invalid enums, blank strings,
+non-positive broker values, out-of-range percentages, and invalid drawdown
+ordering. Valid values are normalized before return (`mode` lowercased,
+`log_level` uppercased).
+
+**Citation:** Hunt, A. and Thomas, D. (2019). *The Pragmatic Programmer*,
+20th Anniversary Edition, "Crash Early"; Nygard, M. (2018). *Release It!*,
+2nd ed., Ch. 5.
+
+---
+
+### C3. Options API - Explicit Domain Validation and Neutral Empty-Portfolio Semantics
+
+**File:** `src/light/options/greeks.py`
+
+**Change:** `bs_price()`, `bs_greeks()`, and `implied_volatility()` now reject
+non-positive spot/strike inputs and negative time inputs with explicit
+`ValueError`s. `portfolio_greeks()` now enforces matching vector lengths,
+requires `lot_size > 0`, and returns zero Greeks for empty portfolios.
+
+**Reasoning:** The Black-Scholes-Merton domain requires positive spot/strike and
+non-negative time/volatility. Returning `NaN` or `inf` from invalid inputs hides
+the source of the problem. For portfolio aggregation, Greeks are linear sums
+over aligned contracts; mismatched vectors have no financial meaning, while the
+empty portfolio is the additive identity and should therefore return zeros.
+
+**Verification:** Unit tests cover invalid scalar inputs, mismatched vector
+lengths, invalid lot sizes, and the empty-portfolio case.
+
+**Citation:** Hull, J.C. (2021). *Options, Futures, and Other Derivatives*,
+11th ed., Ch. 15 and Ch. 19.
+
+---
+
+### C4. Genome Search - Enforce Minimum OOS Trades Inside the Engine
+
+**File:** `src/light/research/genome_search.py`
+
+**Change:** The search harness now accepts either a `FitnessEvaluation`
+dataclass or a `(fitness, oos_trades)` tuple from `fitness_fn`. Genomes whose
+`oos_trades` fall below `min_oos_trades` are zeroed inside the evolutionary
+loop before ranking and selection.
+
+**Reasoning:** A minimum-trades rule only works if it is enforced by the search
+engine itself. Leaving it to caller comments allows low-sample, noisy genomes to
+win selection pressure despite weak out-of-sample evidence.
+
+**Verification:** Regression tests cover both accepted return contracts and
+assert that insufficient-trade genomes receive zero effective fitness.
+
+**Citation:** Bailey, D.H., Borwein, J., Lopez de Prado, M., and Zhu, Q.J.
+(2014). "The Probability of Backtest Overfitting." *Journal of Computational
+Finance*, 20(4), 39-69; Harvey, C.R., Liu, Y., and Zhu, H. (2016). "... and the
+Cross-Section of Expected Returns." *Review of Financial Studies*, 29(1), 5-68.
+
+---
+
+### C5. Replay Engine - Deduct Transaction Costs from Replay PnL
+
+**File:** `src/light/simulation/digital_twin.py`
+
+**Change:** `ReplayEngine` now carries `instrument_type` and `cost_engine`
+fields, and each filled replay trade constructs a `Trade` so transaction costs
+are deducted from cash as fills occur.
+
+**Reasoning:** Replay PnL without costs overstates edge and understates
+drawdowns, particularly for higher-turnover intraday strategies. Instrument-aware
+cost deduction keeps replay accounting aligned with the backtest/live execution
+path.
+
+**Verification:** Unit tests now compare replay results with realistic costs and
+confirm that cash/PnL reflect fee deductions on every fill.
+
+**Citation:** Kissell, R. (2014). *The Science of Algorithmic Trading and
+Portfolio Management*, Ch. 11; Harris, L. (2003). *Trading and Exchanges*,
+Ch. 4.
+
+---
+
+### C6. Feature Store - Full-Frame Hashing for Cache Integrity
+
+**File:** `src/light/research/feature_store.py`
+
+**Change:** `_compute_data_hash()` now combines column names, dtypes, and
+full-frame row hashes from `pandas.util.hash_pandas_object(df, index=True)`.
+
+**Reasoning:** Shape plus boundary-row fingerprints can miss middle-row
+corruption. A content-based hash over the full frame ensures that any row-level
+change invalidates the cache.
+
+**Verification:** Regression tests mutate interior rows and confirm that the
+feature cache no longer produces false hits.
+
+**Citation:** pandas documentation for `pandas.util.hash_pandas_object`
+(`https://pandas.pydata.org/docs/reference/api/pandas.util.hash_pandas_object.html`).
+
+---
+
+### C7. Execution State Safety - Defensive Copies for Mutable Orders
+
+**Files:** `src/light/execution/order_manager.py`,
+`src/light/execution/engine.py`
+
+**Change:** `OrderManager` now stores cloned `BrokerOrder` instances and returns
+defensive copies from `submit_order()`, `get_order()`, `get_orders_by_status()`,
+`active_orders`, and `update_status()`. `ExecutionEngine` now sends a cloned
+order with copied metadata to the broker via `replace(...)`.
+
+**Reasoning:** `BrokerOrder` and its `metadata` dict are mutable, and broker
+adapters mutate them in-place. Exposing tracked references allows caller-side or
+broker-side mutation to corrupt the manager's authoritative state.
+
+**Verification:** Regression tests mutate returned orders/metadata and confirm
+that the manager's internal tracked state remains unchanged.
+
+**Citation:** Bloch, J. (2018). *Effective Java*, 3rd ed., Item 50, "Make
+defensive copies when necessary."
+
+---
+
+### Part C Branch Verification
+
+- `uv run ruff check` on touched source and test files: passed
+- `uv run mypy` on touched source files: passed
+- targeted unit tests for the touched modules: passed
+- `uv run pytest` full suite: `935 passed`
+
+## Part C Summary (Implemented)
+
+| # | Module | Change | Reasoning Basis | Citation |
+|---|--------|--------|-----------------|----------|
+| C1 | risk_gateway | Reject non-positive equity states | Fail-safe defaults | Saltzer-Schroeder 1975 |
+| C2 | core.config | Validate merged config on load | Fail fast at startup | Hunt-Thomas 2019; Nygard 2018 |
+| C3 | greeks | Validate BSM inputs and portfolio aggregation | Domain correctness, additive identity | Hull 2021 |
+| C4 | genome_search | Enforce `min_oos_trades` in-engine | OOS sample sufficiency | Bailey et al. 2014; Harvey et al. 2016 |
+| C5 | digital_twin | Include transaction costs in replay PnL | Cost-aware execution realism | Kissell 2014; Harris 2003 |
+| C6 | feature_store | Use full-frame row hashing | Cache integrity | pandas docs |
+| C7 | execution | Defensive copies for mutable orders | State isolation | Bloch 2018 |
 
 ---
 

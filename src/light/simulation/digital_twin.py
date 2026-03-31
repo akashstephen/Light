@@ -17,6 +17,9 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from light.core.types import InstrumentType, Side, Trade
+from light.costs.engine import CostEngine
+
 _IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
 
 if TYPE_CHECKING:
@@ -139,6 +142,8 @@ class ReplayEngine:
     """Replays historical intraday bars with fill simulation."""
 
     fill_model: FillModel = field(default_factory=FillModel)
+    instrument_type: InstrumentType = InstrumentType.EQUITY_INTRADAY
+    cost_engine: CostEngine | None = field(default_factory=CostEngine)
 
     def replay(
         self,
@@ -184,6 +189,15 @@ class ReplayEngine:
                     else:
                         cash += result.fill_price * filled_qty
                         position -= filled_qty
+                    if self.cost_engine is not None:
+                        trade = Trade(
+                            symbol="SIM",
+                            side=Side.BUY if is_buy else Side.SELL,
+                            quantity=filled_qty,
+                            price=result.fill_price,
+                            instrument_type=self.instrument_type,
+                        )
+                        cash -= self.cost_engine.compute_costs(trade).total
                     fills.append(result)
 
             # Mark-to-market

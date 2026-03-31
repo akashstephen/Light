@@ -87,7 +87,7 @@ Order (signal)
   │  risk_gateway.check_order()
   ▼
 Risk Check
-  │  broker.place_order(copy.copy(order))   ← shallow copy prevents state corruption
+  │  broker.place_order(replace(order, metadata=dict(order.metadata)))
   ▼
 Broker Placement
   │  _sync_order_status()
@@ -106,20 +106,20 @@ ExecutionReport
 1. **Risk check** — `risk_gateway.check_order(signal, portfolio)`. If rejected:
    increment `_orders_rejected`, dispatch alert, return rejected report.
 2. **Build & track** — Create `BrokerOrder`, call `order_manager.submit_order()` (→ CREATED),
-   advance to SUBMITTED.
-3. **Broker placement** — Pass `copy.copy(broker_order)` to the broker. On failure: mark
-   REJECTED, return error report.
+    advance to SUBMITTED.
+3. **Broker placement** — Pass a cloned `BrokerOrder` (including a copied
+   `metadata` dict) to the broker. On failure: mark REJECTED, return error report.
 4. **Status sync** — `_sync_order_status()` advances the state machine to match broker
    response (SUBMITTED → PLACED → FILLED/REJECTED).
 5. **Fill processing** — On fill: increment `_orders_filled`, call
-   `position_tracker.apply_fill()`, compute costs, dispatch trade-executed alert.
+    `position_tracker.apply_fill()`, compute costs, dispatch trade-executed alert.
 6. **Return report** — `ExecutionReport` with fill price, quantity, and cost breakdown.
 
 ### Design Decisions
 
 | Decision | Rationale |
 |----------|-----------|
-| **`copy.copy()` before `place_order`** | `PaperBroker.place_order()` mutates the order object in-place (setting status, fill fields). Without a shallow copy the same object reference lives inside `OrderManager`, causing state corruption. |
+| **Clone before `place_order()`** | Broker adapters mutate `BrokerOrder` objects in-place. `ExecutionEngine` now passes a dataclass clone with copied metadata so broker-side mutation cannot corrupt the `OrderManager`'s tracked state. |
 | **Sequential signal processing** | Ensures deterministic order-of-operations and avoids race conditions with shared position state. |
 | **Cost computation is non-blocking** | If `cost_engine` throws, the fill is still recorded — cost returns `None` rather than failing the order. |
 
@@ -130,6 +130,8 @@ ExecutionReport
 **Module:** `light.execution.order_manager`
 
 Tracks orders through a validated state machine with idempotency and a full audit log.
+Internally, the manager stores defensive clones and returns clones from its
+query/update APIs so caller mutation cannot corrupt tracked order state.
 
 ### AuditEntry
 
@@ -157,9 +159,10 @@ Initializes with empty order dictionary, idempotency-key map, and audit log.
 
 Validate and begin tracking an order.
 
-- Sets `order.status = CREATED` and `order.created_at = now()`.
+- Stores a defensive clone with `status = CREATED` and `created_at = now()`.
 - Records idempotency key mapping (`key → order_id`).
 - Appends `AuditEntry` to the log.
+- Returns a defensive clone of the tracked order.
 - **Raises:** `ExecutionError` if `order_id` is missing;
   `DuplicateOrderError` if the `order_id` or `idempotency_key` already exists.
 
@@ -173,11 +176,12 @@ Transition an order to a new status, enforcing state-machine rules.
 |--------------------|--------------------------------------------|
 | CREATED            | SUBMITTED, CANCELLED                       |
 | SUBMITTED          | PLACED, REJECTED                           |
-| PLACED             | PARTIALLY_FILLED, FILLED, CANCELLED        |
-| PARTIALLY_FILLED   | PARTIALLY_FILLED, FILLED, CANCELLED        |
+| PLACED             | PARTIALLY_FILLED, FILLED, CANCELLED, EXPIRED |
+| PARTIALLY_FILLED   | PARTIALLY_FILLED, FILLED, CANCELLED, EXPIRED |
 | FILLED             | *(terminal — no outbound transitions)*     |
 | REJECTED           | *(terminal)*                               |
 | CANCELLED          | *(terminal)*                               |
+| EXPIRED            | *(terminal)*                               |
 
 **Recognised kwargs applied to the order:** `filled_quantity`, `avg_fill_price`,
 `broker_order_id`.
@@ -187,11 +191,11 @@ Transition an order to a new status, enforcing state-machine rules.
 
 #### `get_order(order_id: str) -> BrokerOrder`
 
-Retrieve order by ID. Raises `ExecutionError` if not found.
+Retrieve a defensive copy of the order by ID. Raises `ExecutionError` if not found.
 
 #### `get_orders_by_status(status: OrderStatus) -> list[BrokerOrder]`
 
-Query all orders currently in the given state.
+Query defensive copies of all orders currently in the given state.
 
 #### `cancel_order(order_id: str) -> BrokerOrder`
 
@@ -207,7 +211,9 @@ PARTIALLY_FILLED). Delegates to `update_status(…, CANCELLED)`.
 
 #### `active_orders` *(property)*
 
-List of orders **not** in terminal states — useful for monitoring.
+List of defensive copies of orders **not** in terminal states — useful for
+monitoring. Terminal states include `FILLED`, `REJECTED`, `CANCELLED`,
+`EXPIRED`, and `ERROR`.
 
 ### Design Decisions
 
@@ -216,6 +222,7 @@ List of orders **not** in terminal states — useful for monitoring.
 | **Idempotency keys** | Prevent duplicate order submissions across retries or replayed signals. |
 | **Frozen audit entries** | Immutable records ensure the audit trail cannot be tampered with after the fact. |
 | **Strict state machine** | Invalid transitions raise immediately rather than silently corrupting state. |
+| **Defensive copies** | `BrokerOrder` is mutable and broker adapters mutate it. Cloning at the manager boundary keeps the internal order book authoritative. |
 
 ---
 
@@ -331,20 +338,26 @@ Frozen dataclass with the outcome of a risk evaluation.
 RiskGateway(limits: RiskLimits | None = None)
 ```
 
-Uses default `RiskLimits()` when `None`. Tracks daily order count and turnover internally.
+Uses default `RiskLimits()` when `None`. Tracks daily order count and turnover
+internally, and auto-resets those counters when the trading date advances.
 
 ### Public Methods
 
-#### `check_order(order: Order, portfolio: PortfolioState) -> RiskCheckResult`
+#### `check_order(order: Order, portfolio: PortfolioState, current_date: date | None = None) -> RiskCheckResult`
 
 Run all pre-trade risk checks **in sequence**:
 
 1. **Blocked symbol** — Is symbol on the block list?
 2. **Order value** — Estimated value < `max_order_value`?
-3. **Position concentration** — Would the resulting position exceed `max_position_pct` of equity?
+3. **Position concentration** — Would the resulting position exceed
+   `max_position_pct` of equity? If `portfolio.total_equity <= 0`, this check
+   fails closed and rejects the order.
 4. **Daily order count** — Below `max_daily_orders`?
 5. **Daily turnover** — Cumulative turnover + this order < `max_daily_turnover`?
 6. **Open positions** — (BUY only) Would adding a new symbol exceed `max_open_positions`?
+
+Before running checks, the gateway auto-resets daily counters using
+`current_date` when supplied, or `date.today()` otherwise.
 
 If **passed**: increments daily counters before returning.
 If **failed**: returns all failure reasons without incrementing counters.
@@ -359,7 +372,10 @@ Remove a symbol from the block list.
 
 #### `reset_daily_counters() -> None`
 
-Reset `_daily_order_count` and `_daily_turnover` — call at start of each trading day.
+Manually reset `_daily_order_count` and `_daily_turnover`.
+
+This is still useful for explicit session management, but ordinary day rollover
+is handled automatically inside `check_order()`.
 
 #### `get_risk_report() -> dict[str, Any]`
 

@@ -7,7 +7,7 @@ append-only audit log of every state change.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -91,20 +91,23 @@ class OrderManager:
             self._idempotency_keys[order.idempotency_key] = order.order_id
 
         now = _utcnow()
-        order.status = OrderStatus.CREATED
-        order.created_at = now
+        tracked_order = _clone_order(
+            order,
+            status=OrderStatus.CREATED,
+            created_at=now,
+        )
 
-        self._orders[order.order_id] = order
+        self._orders[tracked_order.order_id] = tracked_order
         self._audit_log.append(
             AuditEntry(
-                order_id=order.order_id,
+                order_id=tracked_order.order_id,
                 from_status=OrderStatus.CREATED,
                 to_status=OrderStatus.CREATED,
                 timestamp=now,
                 details={"event": "order_submitted"},
             )
         )
-        return order
+        return _clone_order(tracked_order)
 
     def update_status(
         self, order_id: str, new_status: OrderStatus, **kwargs: Any
@@ -124,17 +127,20 @@ class OrderManager:
         self._validate_transition(order_id, old_status, new_status)
 
         now = _utcnow()
-        order.status = new_status
+        updates: dict[str, Any] = {"status": new_status}
 
         if new_status == OrderStatus.SUBMITTED:
-            order.submitted_at = now
+            updates["submitted_at"] = now
         if new_status == OrderStatus.FILLED:
-            order.filled_at = now
+            updates["filled_at"] = now
 
         # Apply recognised kwargs to the order
         for attr in ("filled_quantity", "avg_fill_price", "broker_order_id"):
             if attr in kwargs:
-                setattr(order, attr, kwargs[attr])
+                updates[attr] = kwargs[attr]
+
+        updated_order = _clone_order(order, **updates)
+        self._orders[order_id] = updated_order
 
         self._audit_log.append(
             AuditEntry(
@@ -145,7 +151,7 @@ class OrderManager:
                 details=dict(kwargs),
             )
         )
-        return order
+        return _clone_order(updated_order)
 
     def get_order(self, order_id: str) -> BrokerOrder:
         """Return the order with the given id.
@@ -153,11 +159,11 @@ class OrderManager:
         Raises:
             ExecutionError: if the order is not found.
         """
-        return self._get_or_raise(order_id)
+        return _clone_order(self._get_or_raise(order_id))
 
     def get_orders_by_status(self, status: OrderStatus) -> list[BrokerOrder]:
         """Return all orders currently in *status*."""
-        return [o for o in self._orders.values() if o.status == status]
+        return [_clone_order(o) for o in self._orders.values() if o.status == status]
 
     def cancel_order(self, order_id: str) -> BrokerOrder:
         """Cancel an order if it is in a cancellable state.
@@ -177,7 +183,11 @@ class OrderManager:
     @property
     def active_orders(self) -> list[BrokerOrder]:
         """Orders that are not yet in a terminal state."""
-        return [o for o in self._orders.values() if o.status not in _TERMINAL_STATES]
+        return [
+            _clone_order(o)
+            for o in self._orders.values()
+            if o.status not in _TERMINAL_STATES
+        ]
 
     # ── Internals ────────────────────────────────────────────────────────
 
@@ -203,3 +213,8 @@ class OrderManager:
 
 def _utcnow() -> datetime:
     return datetime.now(UTC)
+
+
+def _clone_order(order: BrokerOrder, **changes: Any) -> BrokerOrder:
+    metadata = changes.pop("metadata", order.metadata)
+    return replace(order, metadata=dict(metadata), **changes)

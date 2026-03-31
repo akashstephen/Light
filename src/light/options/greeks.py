@@ -62,6 +62,39 @@ def _ensure_array(x: float | NDArray[np.float64]) -> NDArray[np.float64]:
     return np.atleast_1d(np.asarray(x, dtype=np.float64))
 
 
+def _require_bsm_inputs(
+    s: NDArray[np.float64],
+    k: NDArray[np.float64],
+    t: NDArray[np.float64],
+    sigma: NDArray[np.float64] | None = None,
+) -> None:
+    if np.any(s <= 0):
+        raise ValueError("Spot prices must be positive")
+    if np.any(k <= 0):
+        raise ValueError("Strike prices must be positive")
+    if np.any(t < 0):
+        raise ValueError("Time to expiry must be non-negative")
+    if sigma is not None and np.any(sigma < 0):
+        raise ValueError("Volatility must be non-negative")
+
+
+def _bs_price_arrays(
+    s_a: NDArray[np.float64],
+    k_a: NDArray[np.float64],
+    t_a: NDArray[np.float64],
+    r_a: NDArray[np.float64],
+    sig_a: NDArray[np.float64],
+    is_call_arr: NDArray[np.bool_],
+    q_a: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    d1, d2 = _d1d2(s_a, k_a, t_a, r_a, sig_a, q_a)
+    df = np.exp(-r_a * t_a)
+    dq = np.exp(-q_a * t_a)
+    call_price = s_a * dq * _norm_cdf(d1) - k_a * df * _norm_cdf(d2)
+    put_price = k_a * df * _norm_cdf(-d2) - s_a * dq * _norm_cdf(-d1)
+    return np.where(is_call_arr, call_price, put_price)
+
+
 def _d1d2(
     s: NDArray[np.float64],
     k: NDArray[np.float64],
@@ -121,15 +154,9 @@ def bs_price(
     s_a, k_a, t_a, r_a, sig_a, q_a = (
         _ensure_array(x) for x in (s, k, t, r, sigma, q)
     )
-    d1, d2 = _d1d2(s_a, k_a, t_a, r_a, sig_a, q_a)
-    df = np.exp(-r_a * t_a)
-    dq = np.exp(-q_a * t_a)
-
+    _require_bsm_inputs(s_a, k_a, t_a, sig_a)
     is_call_arr = np.atleast_1d(np.asarray(is_call))
-    call_price = s_a * dq * _norm_cdf(d1) - k_a * df * _norm_cdf(d2)
-    put_price = k_a * df * _norm_cdf(-d2) - s_a * dq * _norm_cdf(-d1)
-
-    return np.where(is_call_arr, call_price, put_price)
+    return _bs_price_arrays(s_a, k_a, t_a, r_a, sig_a, is_call_arr, q_a)
 
 
 # ---------------------------------------------------------------------------
@@ -155,6 +182,7 @@ def bs_greeks(
     s_a, k_a, t_a, r_a, sig_a, q_a = (
         _ensure_array(x) for x in (s, k, t, r, sigma, q)
     )
+    _require_bsm_inputs(s_a, k_a, t_a, sig_a)
     t_safe = np.maximum(t_a, _MIN_T)
     near_expiry = t_a < _MIN_T_GREEKS
     sqrt_t = np.sqrt(t_safe)
@@ -257,6 +285,7 @@ def implied_volatility(
     s_a, k_a, t_a, r_a, q_a = (
         _ensure_array(x) for x in (s, k, t, r, q)
     )
+    _require_bsm_inputs(s_a, k_a, t_a)
     is_call_arr = np.atleast_1d(np.asarray(is_call))
     t_safe = np.maximum(t_a, _MIN_T)
 
@@ -283,7 +312,7 @@ def implied_volatility(
     hi = np.full_like(sigma, _IV_UPPER)
 
     for _ in range(_IV_MAX_ITER):
-        price = bs_price(s_a, k_a, t_safe, r_a, sigma, is_call_arr, q_a)
+        price = _bs_price_arrays(s_a, k_a, t_safe, r_a, sigma, is_call_arr, q_a)
         diff = price - mkt
 
         converged = np.abs(diff) < _IV_TOL
@@ -313,7 +342,7 @@ def implied_volatility(
         sigma = np.clip(sigma, _IV_LOWER, _IV_UPPER)
 
     # Mark non-converged, arbitrage-violating, or invalid-price as NaN
-    final_price = bs_price(s_a, k_a, t_safe, r_a, sigma, is_call_arr, q_a)
+    final_price = _bs_price_arrays(s_a, k_a, t_safe, r_a, sigma, is_call_arr, q_a)
     not_converged = np.abs(final_price - mkt) > _IV_TOL * 100
     sigma = np.where(not_converged | arb_violation | invalid_price, np.nan, sigma)
 
@@ -343,6 +372,25 @@ def portfolio_greeks(
     qty : signed quantity per contract (positive=long, negative=short)
     lot_size : contracts per lot (e.g. 25 for Nifty options)
     """
+    if lot_size <= 0:
+        raise ValueError("lot_size must be positive")
+
+    lengths = {
+        "s": len(s),
+        "k": len(k),
+        "t": len(t),
+        "sigma": len(sigma),
+        "is_call": len(is_call),
+        "qty": len(qty),
+    }
+    expected = lengths["s"]
+    mismatched = {name: length for name, length in lengths.items() if length != expected}
+    if mismatched:
+        mismatch_text = ", ".join(f"{name}={length}" for name, length in lengths.items())
+        raise ValueError(f"Portfolio Greek inputs must have matching lengths: {mismatch_text}")
+    if expected == 0:
+        return PortfolioGreeks(delta=0.0, gamma=0.0, theta=0.0, vega=0.0, rho=0.0)
+
     g = bs_greeks(
         np.array(s),
         np.array(k),

@@ -41,8 +41,10 @@ class TestSubmitOrder:
     def test_submit_tracks_order(self) -> None:
         mgr = OrderManager()
         order = _make_order()
-        mgr.submit_order(order)
-        assert mgr.get_order(order.order_id) is order
+        tracked = mgr.submit_order(order)
+        fetched = mgr.get_order(order.order_id)
+        assert fetched == tracked
+        assert fetched is not tracked
 
     def test_submit_duplicate_order_id_raises(self) -> None:
         mgr = OrderManager()
@@ -59,6 +61,16 @@ class TestSubmitOrder:
         order.order_id = ""
         with pytest.raises(ExecutionError, match="must have an order_id"):
             mgr.submit_order(order)
+
+    def test_external_mutation_does_not_corrupt_tracked_order(self) -> None:
+        mgr = OrderManager()
+        original = _make_order()
+        tracked = mgr.submit_order(original)
+        tracked.status = OrderStatus.FILLED
+        tracked.filled_quantity = 999
+        fetched = mgr.get_order(original.order_id)
+        assert fetched.status == OrderStatus.CREATED
+        assert fetched.filled_quantity == 0
 
 
 # ── Idempotency ──────────────────────────────────────────────────────────────

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 import pytest
 
 from light.core.types import Order, PortfolioState, Position, Side
@@ -118,6 +120,15 @@ class TestPositionConcentration:
         portfolio = _make_portfolio(cash=500_000.0, positions=(pos,))
         result = gw.check_order(order, portfolio)
         assert result.passed is True
+
+    def test_non_positive_equity_rejects_order(self) -> None:
+        limits = RiskLimits(max_position_pct=0.50)
+        gw = RiskGateway(limits=limits)
+        order = _make_order(quantity=1, limit_price=100.0)
+        portfolio = _make_portfolio(cash=0.0)
+        result = gw.check_order(order, portfolio)
+        assert result.passed is False
+        assert any("non-positive" in r.lower() for r in result.reasons)
 
 
 # ── Daily order count check ──────────────────────────────────────────────────
@@ -258,6 +269,18 @@ class TestResetDailyCounters:
         gw.reset_daily_counters()
         result = gw.check_order(order, _make_portfolio())
         assert result.passed is True
+
+    def test_check_order_auto_resets_using_today_when_date_omitted(self) -> None:
+        limits = RiskLimits(max_daily_orders=2)
+        gw = RiskGateway(limits=limits)
+        gw._daily_order_count = 2
+        gw._daily_turnover = 1000.0
+        gw._last_reset_date = date(2000, 1, 1)
+        result = gw.check_order(_make_order(), _make_portfolio())
+        assert result.passed is True
+        report = gw.get_risk_report()
+        assert report["daily_order_count"] == 1
+        assert report["daily_turnover"] == 25_000.0
 
     def test_reset_clears_turnover(self) -> None:
         limits = RiskLimits(max_daily_turnover=30_000.0)

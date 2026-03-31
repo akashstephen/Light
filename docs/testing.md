@@ -58,13 +58,13 @@ Each module has a corresponding test file. Tests use **fake implementations** (n
 | `test_walk_forward.py` | `light.backtest.walk_forward` | 13 | Expanding windows, bootstrap CIs |
 | `test_hypothesis_registry.py` | `light.research.registry` | 16 | Hypothesis lifecycle, persistence |
 | `test_strategy_registry.py` | `light.research.strategy_registry` | 12 | Strategy versioning, metadata |
-| `test_feature_store.py` | `light.research.feature_store` | 15 | Versioned caching, Parquet I/O |
+| `test_feature_store.py` | `light.research.feature_store` | 15 | Versioned caching, full-frame invalidation, Parquet I/O |
 | `test_postmortem.py` | `light.research.postmortem` | 16 | Trade analysis, metrics |
 | `test_dashboard_research.py` | `light.dashboard.research` | 12 | Rolling Sharpe, equity curves, monthly grid |
-| `test_execution_engine.py` | `light.execution.engine` | 26 | Signal→fill pipeline, copy.copy fix |
-| `test_order_manager.py` | `light.execution.order_manager` | 30 | State machine, idempotency, audit log |
+| `test_execution_engine.py` | `light.execution.engine` | 26 | Signal→fill pipeline, broker-order isolation |
+| `test_order_manager.py` | `light.execution.order_manager` | 30 | State machine, idempotency, audit log, defensive-copy isolation |
 | `test_position_tracker.py` | `light.execution.position_tracker` | 30 | Weighted-avg cost, reconciliation |
-| `test_risk_gateway.py` | `light.execution.risk_gateway` | 28 | Pre-trade checks, block list |
+| `test_risk_gateway.py` | `light.execution.risk_gateway` | 28 | Pre-trade checks, block list, auto-reset, fail-closed equity |
 | `test_breeze_adapter.py` | `light.execution.breeze_adapter` | 19 | Rate limiter, audit logger |
 | `test_paper_trading.py` (unit) | `light.execution.paper_broker` | 9 | Simulated fills |
 | `test_live_ops.py` | `light.execution.live_ops` | 49 | GTT, stale quotes, fill calibration, paper-to-live gate |
@@ -77,11 +77,11 @@ Each module has a corresponding test file. Tests use **fake implementations** (n
 | `test_dashboard_execution.py` | `light.dashboard.execution` | 12 | Positions, PnL, risk summary |
 | `test_observability.py` | `light.observability.metrics` | 29 | Counters, gauges, histograms, structured logging |
 | `test_intraday_pipeline.py` | `light.intraday.pipeline` | 22 | Bar aggregation, session tracking |
-| `test_options_greeks.py` | `light.options.greeks` | 25 | Black-Scholes, Greeks, IV solver |
-| `test_iv_surface.py` | `light.options.iv_surface` | 22 | Surface construction, smile interpolation |
-| `test_digital_twin.py` | `light.simulation.digital_twin` | 31 | Market simulation, LOB replay |
+| `test_options_greeks.py` | `light.options.greeks` | 25 | Black-Scholes validation, Greeks, IV solver |
+| `test_iv_surface.py` | `light.options.iv_surface` | 22 | Surface construction, SVI constraints, smile interpolation |
+| `test_digital_twin.py` | `light.simulation.digital_twin` | 31 | Market simulation, replay cost accounting |
 | `test_discovery.py` | `light.research.discovery` | 41 | Hypothesis generators, priority ranking, dedup, gates |
-| `test_genome_search.py` | `light.research.genome_search` | 43 | Genome schema, evolution, crossover, mutation |
+| `test_genome_search.py` | `light.research.genome_search` | 43 | Genome schema, evolution, crossover, mutation, min-OOS enforcement |
 | `test_cemetery.py` | `light.research.cemetery` | 22 | Burial, resurrection scan, failure mining |
 | `test_cost_calibrator.py` | `light.costs.calibrator` | 21 | EWMA models, time buckets, decay |
 

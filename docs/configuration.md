@@ -7,12 +7,26 @@ Light uses TOML configuration files. The default configuration is at `config/def
 ```python
 from light.core.config import load_config
 
-# Load default config
+# Load and validate config/default.toml
 config = load_config("config/default.toml")
-
-# Load with overrides
-config = load_config("config/default.toml", overrides={"platform": {"mode": "paper"}})
 ```
+
+`load_config()` merges parsed TOML values over the in-code defaults and validates
+the merged result before returning it. Invalid values raise `ConfigError`
+instead of being silently accepted.
+
+### Validation Rules
+
+- `platform.mode` must be one of `"backtest"`, `"paper"`, or `"live"`
+- `platform.log_level` must be a valid Python logging level
+- `platform.timezone`, `data.path`, and `data.database_path` must be non-empty strings
+- `broker.rate_limit_per_second`, `broker.ws_heartbeat_timeout_s`, and
+  `broker.ws_reconnect_max_retries` must be positive integers
+- Risk and cost percentages must be numeric and within their supported ranges
+- Drawdown thresholds must satisfy
+  `drawdown_level1_pct < drawdown_level2_pct < drawdown_kill_switch_pct`
+
+If the file does not exist, Light falls back to the built-in defaults.
 
 ## Platform Settings
 

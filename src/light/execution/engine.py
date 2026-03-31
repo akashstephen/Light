@@ -6,7 +6,9 @@ Signal → risk check → order submission → fill → position update → aler
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass, replace
+from datetime import date
 from typing import TYPE_CHECKING, Any
 
 from light.core.types import (
@@ -20,8 +22,17 @@ from light.core.types import (
     Side,
     Trade,
 )
+from light.observability.audit import (
+    AuditDomain,
+    AuditEventType,
+    DurableAuditLog,
+    deserialize_broker_order,
+    serialize_order,
+)
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from light.alerts.telegram import AlertDispatcher
     from light.core.protocols import BrokerInterfaceProtocol, CostEngineProtocol
     from light.core.types import PortfolioState
@@ -48,6 +59,16 @@ class ExecutionReport:
     cost: CostBreakdown | None = None
 
 
+@dataclass(frozen=True)
+class ExecutionRecoveryReport:
+    """Summary of restoring execution state from the durable audit stream."""
+
+    recovered_orders: int
+    recovered_fills: int
+    recovered_risk_checks: int
+    discrepancies: tuple[str, ...]
+
+
 # ── Execution Engine ────────────────────────────────────────────────────────
 
 
@@ -67,6 +88,7 @@ class ExecutionEngine:
         cost_engine: CostEngineProtocol,
         alert_dispatcher: AlertDispatcher | None = None,
         circuit_breaker: CircuitBreaker | None = None,
+        audit_log: DurableAuditLog | None = None,
     ) -> None:
         self._broker = broker
         self._risk_gateway = risk_gateway
@@ -75,6 +97,7 @@ class ExecutionEngine:
         self._cost_engine = cost_engine
         self._alert_dispatcher = alert_dispatcher
         self._circuit_breaker = circuit_breaker
+        self._audit_log = audit_log
         self._signals_processed: int = 0
         self._orders_filled: int = 0
         self._orders_rejected: int = 0
@@ -98,6 +121,7 @@ class ExecutionEngine:
 
     def reconcile(self) -> list[str]:
         """Reconcile internal positions against the broker."""
+        started = time.monotonic()
         try:
             broker_positions = self._broker.get_positions()
         except Exception as exc:
@@ -105,9 +129,28 @@ class ExecutionEngine:
             logger.error(msg)
             if self._alert_dispatcher is not None:
                 self._alert_dispatcher.on_broker_outage(str(exc))
-            return [msg]
+            discrepancies = [msg]
+            self._record_audit_event(
+                AuditDomain.RECONCILIATION,
+                AuditEventType.RECONCILIATION_COMPLETED,
+                {
+                    "clean": False,
+                    "discrepancies": discrepancies,
+                    "duration_ms": (time.monotonic() - started) * 1000,
+                },
+            )
+            return discrepancies
 
         discrepancies = self._position_tracker.reconcile(broker_positions)
+        self._record_audit_event(
+            AuditDomain.RECONCILIATION,
+            AuditEventType.RECONCILIATION_COMPLETED,
+            {
+                "clean": len(discrepancies) == 0,
+                "discrepancies": discrepancies,
+                "duration_ms": (time.monotonic() - started) * 1000,
+            },
+        )
 
         if discrepancies and self._alert_dispatcher is not None:
             self._alert_dispatcher.on_reconciliation_mismatch(
@@ -131,6 +174,87 @@ class ExecutionEngine:
             "active_orders": len(active_orders),
         }
 
+    def recover_from_audit(
+        self,
+        audit_log: DurableAuditLog | None = None,
+        *,
+        trading_dates: Iterable[date] | None = None,
+        reconcile_with_broker: bool = True,
+    ) -> ExecutionRecoveryReport:
+        """Rebuild in-memory state from the durable audit stream."""
+        source = audit_log or self._audit_log
+        if source is None:
+            raise RuntimeError("Execution recovery requires a durable audit log")
+
+        events = source.read_events(trading_dates=trading_dates)
+        self._order_manager.reset()
+        self._position_tracker.reset()
+        self._signals_processed = 0
+        self._orders_filled = 0
+        self._orders_rejected = 0
+
+        recovered_order_snapshots: dict[str, BrokerOrder] = {}
+        last_risk_report: dict[str, Any] | None = None
+        recovered_fills = 0
+        recovered_risk_checks = 0
+
+        for event in events:
+            if event.event_type is AuditEventType.SIGNAL_RECEIVED:
+                self._signals_processed += 1
+                continue
+            if event.event_type is AuditEventType.RISK_CHECK_COMPLETED:
+                if bool(event.payload.get("passed")):
+                    report = event.payload.get("risk_report")
+                    if isinstance(report, dict):
+                        last_risk_report = report
+                    recovered_risk_checks += 1
+                continue
+            if event.event_type is AuditEventType.ORDER_STATE_RECORDED:
+                order_payload = event.payload.get("order")
+                if isinstance(order_payload, dict):
+                    order = deserialize_broker_order(order_payload)
+                    recovered_order_snapshots[order.order_id] = order
+                continue
+            if event.event_type is AuditEventType.FILL_APPLIED:
+                self._position_tracker.apply_fill(
+                    symbol=str(event.payload["symbol"]),
+                    side=Side[str(event.payload["side"])],
+                    quantity=int(event.payload["quantity"]),
+                    price=float(event.payload["price"]),
+                    strategy_id=str(event.payload.get("strategy_id", "")),
+                    cost=float(event.payload.get("cost", 0.0)),
+                )
+                recovered_fills += 1
+
+        self._order_manager.load_orders(list(recovered_order_snapshots.values()))
+        self._orders_filled = sum(
+            order.status is OrderStatus.FILLED
+            for order in recovered_order_snapshots.values()
+        )
+        self._orders_rejected = sum(
+            order.status is OrderStatus.REJECTED
+            for order in recovered_order_snapshots.values()
+        )
+
+        if last_risk_report is not None:
+            self._restore_risk_state(last_risk_report)
+
+        discrepancies: tuple[str, ...] = ()
+        if reconcile_with_broker:
+            try:
+                broker_positions = self._broker.get_positions()
+            except Exception as exc:
+                discrepancies = (f"Broker reconciliation failed during recovery: {exc}",)
+            else:
+                discrepancies = tuple(self._position_tracker.reconcile(broker_positions))
+
+        return ExecutionRecoveryReport(
+            recovered_orders=len(recovered_order_snapshots),
+            recovered_fills=recovered_fills,
+            recovered_risk_checks=recovered_risk_checks,
+            discrepancies=discrepancies,
+        )
+
     # ── Private Helpers ────────────────────────────────────────────────
 
     def _process_single(
@@ -139,6 +263,12 @@ class ExecutionEngine:
         portfolio: PortfolioState,
     ) -> ExecutionReport:
         """Process one signal end-to-end."""
+        self._record_audit_event(
+            AuditDomain.EXECUTION,
+            AuditEventType.SIGNAL_RECEIVED,
+            {"order": serialize_order(signal)},
+        )
+
         # 1. Circuit breaker check
         if (
             self._circuit_breaker is not None
@@ -157,6 +287,16 @@ class ExecutionEngine:
         # 2. Risk check
         risk_order = self._prepare_risk_order(signal)
         risk_result = self._risk_gateway.check_order(risk_order, portfolio)
+        self._record_audit_event(
+            AuditDomain.RISK,
+            AuditEventType.RISK_CHECK_COMPLETED,
+            {
+                "order": serialize_order(risk_result.order),
+                "passed": risk_result.passed,
+                "reasons": list(risk_result.reasons),
+                "risk_report": self._risk_gateway.get_risk_report(),
+            },
+        )
         if not risk_result.passed:
             self._orders_rejected += 1
             reason = "; ".join(risk_result.reasons)
@@ -272,6 +412,19 @@ class ExecutionEngine:
                 strategy_id=signal.strategy_id,
                 cost=0.0 if cost is None else cost.total,
             )
+            self._record_audit_event(
+                AuditDomain.EXECUTION,
+                AuditEventType.FILL_APPLIED,
+                {
+                    "order_id": filled_order.order_id,
+                    "symbol": filled_order.symbol,
+                    "side": filled_order.side.name,
+                    "quantity": filled_order.filled_quantity,
+                    "price": filled_order.avg_fill_price,
+                    "strategy_id": signal.strategy_id,
+                    "cost": 0.0 if cost is None else cost.total,
+                },
+            )
             if self._alert_dispatcher is not None:
                 self._alert_dispatcher.on_trade_executed(
                     symbol=filled_order.symbol,
@@ -379,3 +532,25 @@ class ExecutionEngine:
         if order.product_type == ProductType.MIS:
             return InstrumentType.EQUITY_INTRADAY
         return InstrumentType.EQUITY_DELIVERY
+
+    def _record_audit_event(
+        self,
+        domain: AuditDomain,
+        event_type: AuditEventType,
+        payload: dict[str, Any],
+    ) -> None:
+        if self._audit_log is None:
+            return
+        self._audit_log.record(domain, event_type, payload)
+
+    def _restore_risk_state(self, risk_report: dict[str, Any]) -> None:
+        last_reset_date = risk_report.get("last_reset_date")
+        self._risk_gateway.restore_state(
+            daily_order_count=int(risk_report.get("daily_order_count", 0)),
+            daily_turnover=float(risk_report.get("daily_turnover", 0.0)),
+            last_reset_date=(
+                date.fromisoformat(str(last_reset_date))
+                if last_reset_date
+                else None
+            ),
+        )

@@ -12,9 +12,11 @@ from typing import TYPE_CHECKING, Any
 
 from light.core.errors import BrokerError, ExecutionError
 from light.core.types import BrokerOrder, OrderType, Side
+from light.observability.audit import AuditDomain, AuditEventType
 
 if TYPE_CHECKING:
     from light.core.protocols import BrokerInterfaceProtocol
+    from light.observability.audit import DurableAuditLog
 
 
 @dataclass(frozen=True)
@@ -44,6 +46,7 @@ class KillSwitch:
         state_dir: Path | None = None,
         override_secret: str | None = None,
         order_manager: Any | None = None,
+        audit_log: DurableAuditLog | None = None,
     ) -> None:
         if override_secret is None:
             raise ValueError("override_secret must be explicitly provided")
@@ -53,6 +56,7 @@ class KillSwitch:
         self.override_secret = override_secret
         self.logger = logging.getLogger("light.kill_switch")
         self._order_manager = order_manager
+        self._audit_log = audit_log
 
     def trigger(self, reason: str, initiated_by: str = "system") -> KillSwitchResult:
         """Activate kill switch: cancel all orders, close all positions.
@@ -134,6 +138,18 @@ class KillSwitch:
             positions_closed,
             len(errors),
         )
+        self._record_audit_event(
+            AuditEventType.KILL_SWITCH_TRIGGERED,
+            {
+                "status": "ACTIVATED",
+                "reason": reason,
+                "initiated_by": initiated_by,
+                "orders_cancelled": orders_cancelled,
+                "positions_closed": positions_closed,
+                "errors": errors,
+            },
+            timestamp=now,
+        )
 
         return KillSwitchResult(
             status="ACTIVATED",
@@ -164,8 +180,14 @@ class KillSwitch:
 
         state = self._load_state()
         state["active"] = False
-        state["deactivated_at"] = datetime.now(UTC).isoformat()
+        deactivated_at = datetime.now(UTC)
+        state["deactivated_at"] = deactivated_at.isoformat()
         self._save_state(state)
+        self._record_audit_event(
+            AuditEventType.KILL_SWITCH_DEACTIVATED,
+            {"override_code_used": True},
+            timestamp=deactivated_at,
+        )
         self.logger.info("Kill switch deactivated")
 
     def generate_override_code(self) -> str:
@@ -195,3 +217,19 @@ class KillSwitch:
             )
             return {"active": True}
         return data
+
+    def _record_audit_event(
+        self,
+        event_type: AuditEventType,
+        payload: dict[str, Any],
+        *,
+        timestamp: datetime,
+    ) -> None:
+        if self._audit_log is None:
+            return
+        self._audit_log.record(
+            AuditDomain.KILL_SWITCH,
+            event_type,
+            payload,
+            recorded_at=timestamp,
+        )

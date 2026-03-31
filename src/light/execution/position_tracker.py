@@ -139,6 +139,10 @@ class PositionTracker:
 
         return discrepancies
 
+    def reset(self) -> None:
+        """Clear all in-memory position state before recovery replay."""
+        self._ledger = PortfolioLedger()
+
     # ── Flatten ─────────────────────────────────────────────────────────
 
     def flatten_all(self) -> list[Order]:

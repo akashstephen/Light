@@ -11,7 +11,7 @@ import json
 import logging
 import time
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from enum import Enum, auto
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -24,11 +24,15 @@ from light.core.types import (
     ProductType,
     Side,
 )
+from light.observability.audit import AuditDomain, AuditEventType
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from light.alerts.telegram import AlertDispatcher
     from light.core.protocols import BrokerInterfaceProtocol
     from light.execution.engine import ExecutionEngine
+    from light.observability.audit import DurableAuditLog
     from light.safety.kill_switch import KillSwitch
 
 logger = logging.getLogger("light.live_ops")
@@ -126,6 +130,19 @@ class ReconciliationResult:
     duration_ms: float
 
 
+@dataclass(frozen=True)
+class SessionRecoveryResult:
+    """Outcome of rebuilding a live session from durable state."""
+
+    recovered_state: LiveSessionState
+    resumable: bool
+    reason: str
+    recovered_orders: int
+    recovered_fills: int
+    discrepancies: tuple[str, ...]
+    gtt_orders_loaded: int
+
+
 # ── Stale Quote Detector ─────────────────────────────────────────────────────
 
 
@@ -135,20 +152,44 @@ class StaleQuoteDetector:
     A quote is stale if it hasn't been updated within ``max_age_seconds``.
     """
 
-    def __init__(self, max_age_seconds: float = 60.0) -> None:
+    def __init__(
+        self,
+        max_age_seconds: float = 60.0,
+        audit_log: DurableAuditLog | None = None,
+    ) -> None:
         if max_age_seconds <= 0:
             msg = "max_age_seconds must be positive"
             raise ValueError(msg)
         self.max_age_seconds = max_age_seconds
         self._quotes: dict[str, QuoteSnapshot] = {}
+        self._audit_log = audit_log
 
-    def update(self, symbol: str, price: float) -> None:
+    def update(
+        self,
+        symbol: str,
+        price: float,
+        *,
+        exchange_time: datetime | None = None,
+    ) -> None:
         """Record a fresh quote."""
         self._quotes[symbol] = QuoteSnapshot(
             symbol=symbol,
             price=price,
             timestamp=time.monotonic(),
+            exchange_time=exchange_time,
         )
+        if self._audit_log is not None:
+            self._audit_log.record(
+                AuditDomain.QUOTE,
+                AuditEventType.QUOTE_UPDATED,
+                {
+                    "symbol": symbol,
+                    "price": price,
+                    "exchange_time": (
+                        exchange_time.isoformat() if exchange_time is not None else None
+                    ),
+                },
+            )
 
     def is_stale(self, symbol: str) -> bool:
         """Check if quote for *symbol* is stale or missing."""
@@ -563,6 +604,7 @@ class LiveTradingSession:
         alert_dispatcher: AlertDispatcher | None = None,
         recon_interval_minutes: float = 30.0,
         state_dir: Path | None = None,
+        audit_log: DurableAuditLog | None = None,
     ) -> None:
         self._engine = execution_engine
         self._kill_switch = kill_switch
@@ -572,6 +614,7 @@ class LiveTradingSession:
         self._alerts = alert_dispatcher
         self._recon_interval = recon_interval_minutes * 60.0
         self._state_dir = state_dir or Path("data/live")
+        self._audit_log = audit_log
 
         self._state = LiveSessionState.IDLE
         self._last_recon_time: float = 0.0
@@ -595,14 +638,18 @@ class LiveTradingSession:
         if self._kill_switch.is_active():
             msg = "Cannot start: kill switch is active"
             raise ExecutionError(msg)
+        previous_state = self._state
         self._state = LiveSessionState.RUNNING
         self._session_start = datetime.now(UTC)
         self._last_recon_time = time.monotonic()
+        self._record_state_change(previous_state, self._state, reason="start")
         logger.info("Live trading session started")
 
     def pause(self, reason: str = "") -> None:
         """Pause trading (no new orders, existing positions held)."""
+        previous_state = self._state
         self._state = LiveSessionState.PAUSED
+        self._record_state_change(previous_state, self._state, reason=reason)
         logger.warning("Live session PAUSED: %s", reason)
 
     def resume(self) -> None:
@@ -613,16 +660,22 @@ class LiveTradingSession:
         if self._kill_switch.is_active():
             msg = "Cannot resume: kill switch is active"
             raise ExecutionError(msg)
+        previous_state = self._state
         self._state = LiveSessionState.RUNNING
+        self._record_state_change(previous_state, self._state, reason="resume")
         logger.info("Live session resumed")
 
     def halt(self, reason: str) -> None:
         """Hard halt — triggers kill switch."""
+        previous_state = self._state
         self._state = LiveSessionState.HALTED
+        self._record_state_change(previous_state, self._state, reason=reason)
         logger.critical("Live session HALTED: %s", reason)
         if not self._kill_switch.is_active():
             self._kill_switch.trigger(reason, initiated_by="live_ops")
+        previous_state = self._state
         self._state = LiveSessionState.KILLED
+        self._record_state_change(previous_state, self._state, reason=reason)
 
     # ── Pre-trade Safety ──────────────────────────────────────────────
 
@@ -703,6 +756,7 @@ class LiveTradingSession:
                 )
         else:
             self._consecutive_losses = 0
+        self._record_session_snapshot()
 
     @property
     def consecutive_losses(self) -> int:
@@ -714,6 +768,7 @@ class LiveTradingSession:
         """Persist session state to disk for crash recovery."""
         self._state_dir.mkdir(parents=True, exist_ok=True)
         path = self._state_dir / "session_state.json"
+        saved_at = datetime.now(UTC)
         data: dict[str, Any] = {
             "state": self._state.name,
             "session_start": (
@@ -723,9 +778,10 @@ class LiveTradingSession:
             ),
             "consecutive_losses": self._consecutive_losses,
             "recon_count": len(self._recon_history),
-            "saved_at": datetime.now(UTC).isoformat(),
+            "saved_at": saved_at.isoformat(),
         }
         path.write_text(json.dumps(data, indent=2))
+        self._record_session_snapshot(saved_at=saved_at)
         return path
 
     def load_state(self) -> bool:
@@ -740,8 +796,155 @@ class LiveTradingSession:
 
         self._consecutive_losses = data.get("consecutive_losses", 0)
         saved_state = data.get("state", "IDLE")
+        session_start = data.get("session_start")
+        self._session_start = (
+            datetime.fromisoformat(session_start)
+            if isinstance(session_start, str) and session_start
+            else None
+        )
         try:
             self._state = LiveSessionState[saved_state]
         except KeyError:
             self._state = LiveSessionState.IDLE
         return True
+
+    def recover_from_audit(
+        self,
+        *,
+        trading_dates: Iterable[date] | None = None,
+    ) -> SessionRecoveryResult:
+        """Rebuild session state, reconcile broker truth, and fail closed."""
+        if self._audit_log is None:
+            raise ExecutionError("Live session recovery requires a durable audit log")
+
+        self.load_state()
+        engine_recovery = self._engine.recover_from_audit(
+            self._audit_log,
+            trading_dates=trading_dates,
+            reconcile_with_broker=True,
+        )
+        events = self._audit_log.read_events(trading_dates=trading_dates)
+        self._recon_history = []
+
+        recovered_state = self._state
+        last_reason = "Recovered cleanly"
+        for event in events:
+            if event.event_type is AuditEventType.SESSION_STATE_CHANGED:
+                state_name = event.payload.get("to_state")
+                if isinstance(state_name, str) and state_name in LiveSessionState.__members__:
+                    recovered_state = LiveSessionState[state_name]
+                reason = event.payload.get("reason")
+                if isinstance(reason, str) and reason:
+                    last_reason = reason
+                continue
+            if event.event_type is AuditEventType.SESSION_SNAPSHOT:
+                self._consecutive_losses = int(
+                    event.payload.get("consecutive_losses", self._consecutive_losses)
+                )
+                session_start = event.payload.get("session_start")
+                if isinstance(session_start, str) and session_start:
+                    self._session_start = datetime.fromisoformat(session_start)
+                continue
+            if event.event_type is AuditEventType.RECONCILIATION_COMPLETED:
+                timestamp = event.recorded_at
+                discrepancies = [
+                    str(item) for item in event.payload.get("discrepancies", [])
+                ]
+                self._recon_history.append(
+                    ReconciliationResult(
+                        timestamp=timestamp,
+                        discrepancies=discrepancies,
+                        clean=bool(event.payload.get("clean", False)),
+                        duration_ms=float(event.payload.get("duration_ms", 0.0)),
+                    )
+                )
+
+        gtt_orders_loaded = self._gtt.load_state()
+
+        if self._kill_switch.is_active():
+            self._state = LiveSessionState.KILLED
+            return SessionRecoveryResult(
+                recovered_state=self._state,
+                resumable=False,
+                reason="Kill switch remains active after recovery",
+                recovered_orders=engine_recovery.recovered_orders,
+                recovered_fills=engine_recovery.recovered_fills,
+                discrepancies=engine_recovery.discrepancies,
+                gtt_orders_loaded=gtt_orders_loaded,
+            )
+
+        if engine_recovery.discrepancies:
+            self._state = LiveSessionState.PAUSED
+            return SessionRecoveryResult(
+                recovered_state=self._state,
+                resumable=False,
+                reason="Broker reconciliation mismatch after replay",
+                recovered_orders=engine_recovery.recovered_orders,
+                recovered_fills=engine_recovery.recovered_fills,
+                discrepancies=engine_recovery.discrepancies,
+                gtt_orders_loaded=gtt_orders_loaded,
+            )
+
+        if recovered_state is LiveSessionState.RUNNING:
+            self._state = LiveSessionState.PAUSED
+            resumable = True
+            reason = "Recovered cleanly; explicit resume required"
+        else:
+            self._state = recovered_state
+            resumable = recovered_state in {LiveSessionState.IDLE, LiveSessionState.PAUSED}
+            reason = last_reason
+
+        return SessionRecoveryResult(
+            recovered_state=self._state,
+            resumable=resumable,
+            reason=reason,
+            recovered_orders=engine_recovery.recovered_orders,
+            recovered_fills=engine_recovery.recovered_fills,
+            discrepancies=engine_recovery.discrepancies,
+            gtt_orders_loaded=gtt_orders_loaded,
+        )
+
+    def _record_state_change(
+        self,
+        from_state: LiveSessionState,
+        to_state: LiveSessionState,
+        *,
+        reason: str,
+    ) -> None:
+        if self._audit_log is None:
+            return
+        self._audit_log.record(
+            AuditDomain.SESSION,
+            AuditEventType.SESSION_STATE_CHANGED,
+            {
+                "from_state": from_state.name,
+                "to_state": to_state.name,
+                "reason": reason,
+                "consecutive_losses": self._consecutive_losses,
+                "session_start": (
+                    self._session_start.isoformat()
+                    if self._session_start is not None
+                    else None
+                ),
+            },
+        )
+
+    def _record_session_snapshot(self, *, saved_at: datetime | None = None) -> None:
+        if self._audit_log is None:
+            return
+        self._audit_log.record(
+            AuditDomain.SESSION,
+            AuditEventType.SESSION_SNAPSHOT,
+            {
+                "state": self._state.name,
+                "session_start": (
+                    self._session_start.isoformat()
+                    if self._session_start is not None
+                    else None
+                ),
+                "consecutive_losses": self._consecutive_losses,
+                "recon_count": len(self._recon_history),
+                "saved_at": saved_at.isoformat() if saved_at is not None else None,
+            },
+            recorded_at=saved_at,
+        )

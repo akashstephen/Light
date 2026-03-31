@@ -7,7 +7,7 @@
 | **Priority** | P1 Critical Path |
 | **Effort** | 1-2 weeks |
 | **Architecture Refs** | Section 10.11-10.12, 17.4 — Daily Lifecycle, Disaster Recovery, Phase 3 |
-| **Status** | `[ ]` Not Started |
+| **Status** | `[~]` In Progress |
 
 ## Purpose
 
@@ -22,7 +22,7 @@ Extends paper trading to live trading with real capital. Adds GTT safety stops, 
 - GTT orders as broker-side safety stops
 - Circuit breaker: auto-pause on 3 consecutive losses
 - Stale quote detection (halt if last quote > 60s old)
-- Disaster recovery with state recovery from disk
+- Disaster recovery with state recovery from disk plus durable audit replay
 - 30-minute reconciliation frequency
 - Calibration: compare live fills vs paper vs backtest assumptions
 - Paper-to-live degradation factor computation
@@ -56,6 +56,7 @@ Extends paper trading to live trading with real capital. Adds GTT safety stops, 
 - [ ] Cost model recalibrated: actual vs modeled within 30%
 - [ ] Slippage model recalibrated: actual vs modeled within 50%
 - [ ] Survived 1+ high-volatility day (VIX > 20)
+- [x] Restart recovery replays durable audit state and fails closed to `PAUSED` / `KILLED` on mismatch
 
 ## Architecture References
 

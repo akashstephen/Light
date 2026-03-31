@@ -79,6 +79,10 @@ class UniverseManagerProtocol(Protocol):
 
     def is_member(self, symbol: str, index: str, as_of: date) -> bool: ...
 
+    def get_member_records(
+        self, index: str, as_of: date
+    ) -> pd.DataFrame: ...
+
 
 # ── Cost Layer Protocol ──────────────────────────────────────────────────────
 
@@ -120,6 +124,18 @@ class StrategyProtocol(Protocol):
         data: pd.DataFrame,
         portfolio: PortfolioState,
     ) -> list[Order]: ...
+
+
+@runtime_checkable
+class TrainableStrategyProtocol(StrategyProtocol, Protocol):
+    """Walk-forward-safe strategy with an explicit fit/evaluate contract."""
+
+    def fit(
+        self,
+        data: pd.DataFrame,
+        train_start: date,
+        train_end: date,
+    ) -> None: ...
 
 
 # ── Broker Protocol ──────────────────────────────────────────────────────────

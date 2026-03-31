@@ -146,14 +146,17 @@ ExecutionReport
 
 1. **Risk check** — `risk_gateway.check_order(signal, portfolio)`. If rejected:
    increment `_orders_rejected`, dispatch alert, return rejected report.
+   For unpriced market orders, `ExecutionEngine` first tries to source a broker
+   quote and uses that quote-backed reference price for the risk check.
 2. **Build & track** — Create `BrokerOrder`, call `order_manager.submit_order()` (→ CREATED),
-    advance to SUBMITTED.
+     advance to SUBMITTED.
 3. **Broker placement** — Pass a cloned `BrokerOrder` (including a copied
-   `metadata` dict) to the broker. On failure: mark REJECTED, return error report.
+    `metadata` dict) to the broker. On failure: mark REJECTED, return error report.
 4. **Status sync** — `_sync_order_status()` advances the state machine to match broker
-   response (SUBMITTED → PLACED → FILLED/REJECTED).
-5. **Fill processing** — On fill: increment `_orders_filled`, call
-    `position_tracker.apply_fill()`, compute costs, dispatch trade-executed alert.
+    response (SUBMITTED → PLACED → FILLED/REJECTED).
+5. **Fill processing** — On fill: compute costs first, reject the order path if
+    cost computation fails, then call `position_tracker.apply_fill()` with the
+    computed cost and dispatch the trade-executed alert.
 6. **Return report** — `ExecutionReport` with fill price, quantity, and cost breakdown.
 
 ### Design Decisions
@@ -162,7 +165,7 @@ ExecutionReport
 |----------|-----------|
 | **Clone before `place_order()`** | Broker adapters mutate `BrokerOrder` objects in-place. `ExecutionEngine` now passes a dataclass clone with copied metadata so broker-side mutation cannot corrupt the `OrderManager`'s tracked state. |
 | **Sequential signal processing** | Ensures deterministic order-of-operations and avoids race conditions with shared position state. |
-| **Cost computation is non-blocking** | If `cost_engine` throws, the fill is still recorded — cost returns `None` rather than failing the order. |
+| **Cost computation is fail-closed** | If `cost_engine` throws, the engine rejects the order path instead of writing a cost-free fill into the shared ledger. |
 
 ---
 
@@ -271,8 +274,9 @@ monitoring. Terminal states include `FILLED`, `REJECTED`, `CANCELLED`,
 
 **Module:** `light.execution.position_tracker`
 
-Maintains internal position state using the **weighted-average cost** method with end-of-day
-reconciliation against broker-reported positions.
+Maintains internal position state using the shared **PortfolioLedger** with
+weighted-average cost and end-of-day reconciliation against broker-reported
+positions.
 
 ### Constructor
 
@@ -280,11 +284,11 @@ reconciliation against broker-reported positions.
 PositionTracker()
 ```
 
-Initializes with an empty positions dictionary.
+Initializes an empty shared accounting ledger.
 
 ### Public Methods
 
-#### `apply_fill(symbol: str, side: Side, quantity: int, price: float, strategy_id: str = "") -> Position`
+#### `apply_fill(symbol: str, side: Side, quantity: int, price: float, strategy_id: str = "", cost: float = 0.0) -> Position`
 
 Update position on a fill event.
 
@@ -299,10 +303,12 @@ new_avg    = total_cost / (existing_qty + new_qty)
 
 - Reduces quantity at the existing average price (no cost-basis adjustment).
 - If quantity reaches zero the position is removed from tracking.
+- Transaction costs are forwarded into the shared ledger so realized PnL and
+  cash accounting stay aligned with backtest semantics.
 
 **Validation — raises `ExecutionError` if:**
 
-- `quantity ≤ 0` or `price < 0`.
+- `quantity ≤ 0`, `price < 0`, or `cost < 0`.
 - Selling more than held (no shorting allowed).
 
 **Returns:** Updated `Position` object.
@@ -428,8 +434,10 @@ plus all `RiskLimits` fields.
 `_estimate_order_value(order, portfolio)` computes the monetary value used by risk checks:
 
 - **Limit order:** `quantity × limit_price`.
-- **Market order:** `quantity × current_price` (looked up from portfolio positions).
-- **Unknown symbol:** returns `0.0` (conservative).
+- **Market order with held symbol:** `quantity × current_price` (looked up from portfolio positions).
+- **Market order with broker quote:** `ExecutionEngine` can supply a quote-backed
+  limit-price surrogate so risk checks use current ask/bid data.
+- **Unpriced market order with no held position or quote:** rejected fail-closed.
 
 ---
 
@@ -437,16 +445,19 @@ plus all `RiskLimits` fields.
 
 **Module:** `light.execution.paper_broker`
 
-Simulated broker implementing `BrokerInterfaceProtocol`. All orders fill immediately at the
-specified price — designed for testing and paper trading without a live broker connection.
+Simulated broker implementing `BrokerInterfaceProtocol`. PaperBroker now uses
+quote-aware fills, optional liquidity caps for partial fills, and shared-ledger
+inventory tracking instead of blindly filling every order at a magic price.
 
 ### Constructor
 
 ```python
-PaperBroker()
+PaperBroker(latency_ms: int = 0)
 ```
 
-Initializes in disconnected state with empty order and position dictionaries.
+Initializes in disconnected state with empty order, quote, liquidity, and
+shared-ledger state. `latency_ms` records a deterministic submission→fill delay
+in order timestamps.
 
 ### Public Methods
 
@@ -456,22 +467,31 @@ Simulated authentication. Sets `_connected = True` and returns `True`.
 
 #### `place_order(order: BrokerOrder) -> BrokerOrder`
 
-Submit and immediately fill an order.
+Submit an order using the current paper quote and liquidity model.
 
 - Assigns a UUID as `broker_order_id`.
-- Sets `status = FILLED`, `filled_quantity = order.quantity`,
-  `avg_fill_price = order.limit_price` (or `100.0` if no limit price).
-- Updates internal paper positions via `_update_position()`.
+- `MARKET` / `SL_M` orders fill from the current ask/bid quote when available.
+- If no quote exists, `limit_price` is used as an explicit paper price override.
+- Unpriced market orders with no quote or held position are rejected.
+- `LIMIT` / `SL` orders fill only when the current quote crosses the limit; if
+  not marketable, the order stays `PLACED`.
+- Optional per-symbol liquidity caps can produce `PARTIALLY_FILLED` orders or
+  explicit rejects.
+- Successful fills update broker-side inventory through the shared ledger.
+- Filled orders receive `submitted_at` and `filled_at` timestamps separated by
+  the configured paper latency.
 - **Raises:** `BrokerConnectionError` if not connected.
 
 #### `cancel_order(broker_order_id: str) -> BrokerOrder`
 
-Cancel an order. Returns the order with `status = CANCELLED`, or an empty `BrokerOrder` if
-the ID is not found.
+Cancel a non-terminal order. Returns the tracked order (updated to
+`CANCELLED` when cancellation is valid), or an empty `BrokerOrder` if the ID is
+not found.
 
 #### `get_positions() -> list[BrokerPosition]`
 
-All open paper positions. Raises `BrokerConnectionError` if not connected.
+All open paper positions reconstructed from the shared ledger. Raises
+`BrokerConnectionError` if not connected.
 
 #### `get_order_status(broker_order_id: str) -> BrokerOrder`
 
@@ -480,7 +500,18 @@ not found.
 
 #### `get_quote(symbol: str, exchange: str) -> dict[str, Any]`
 
-Returns a mock quote: `{"symbol", "exchange", "last": 100.0, "bid": 99.9, "ask": 100.1}`.
+Returns the last seeded or inferred quote for the symbol, including a
+timestamp. Raises `LookupError` if no paper quote is available.
+
+#### `set_quote(symbol: str, exchange: Exchange, *, last: float, bid: float | None = None, ask: float | None = None, timestamp: datetime | None = None) -> None`
+
+Seed a paper quote used for market and marketable-limit fills. Also updates the
+broker's mark price for any open position in that symbol.
+
+#### `set_available_quantity(symbol: str, exchange: Exchange, quantity: int) -> None`
+
+Cap immediately available paper liquidity for a symbol so tests can simulate
+partial fills and no-liquidity rejects.
 
 #### `subscribe_quotes(symbols: list[str], callback: Any) -> None`
 
@@ -492,10 +523,12 @@ Sets `_connected = False` and clears orders.
 
 ### Internal Position Tracking
 
-`_update_position(order)` maintains paper positions keyed by `"SYMBOL:EXCHANGE"`.
+PaperBroker translates filled broker orders into a shared `PortfolioLedger`, then
+derives `BrokerPosition` snapshots from that ledger.
 
-- **BUY:** adds `filled_quantity` to existing position (or creates new).
-- **SELL:** subtracts `filled_quantity`; removes position if quantity reaches zero.
+- **BUY:** weighted-average inventory is updated through the shared ledger.
+- **SELL:** quantity is reduced through the shared ledger; oversells are rejected.
+- **Marking:** `set_quote()` and successful fills refresh the broker-side mark.
 
 ---
 

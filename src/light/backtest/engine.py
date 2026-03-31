@@ -15,7 +15,8 @@ import math
 from collections import defaultdict
 from typing import TYPE_CHECKING
 
-from light.core.errors import BacktestError
+from light.core.accounting import PortfolioLedger
+from light.core.errors import AccountingError, BacktestError
 from light.core.types import (
     BacktestConfig,
     BacktestMetrics,
@@ -24,7 +25,6 @@ from light.core.types import (
     InstrumentType,
     Order,
     PortfolioState,
-    Position,
     Side,
     Trade,
     TradeRecord,
@@ -63,8 +63,7 @@ class BacktestEngine:
         self.cost_engine = cost_engine
 
         # Internal mutable state — reset on each run()
-        self._cash: float = 0.0
-        self._positions: dict[str, _MutablePosition] = {}
+        self._ledger = PortfolioLedger()
         self._trades: list[TradeRecord] = []
         self._equity_curve: list[tuple[date, float]] = []
         self._daily_returns: list[tuple[date, float]] = []
@@ -216,7 +215,7 @@ class BacktestEngine:
             # Check cash sufficiency for buys
             if order.side == Side.BUY:
                 total_cost = order.quantity * fill_price + cost.total
-                if total_cost > self._cash:
+                if total_cost > self._ledger.cash:
                     logger.warning(
                         "Insufficient cash for %s %d %s @ %.2f (need %.2f, have %.2f)",
                         order.side.value,
@@ -224,15 +223,15 @@ class BacktestEngine:
                         order.symbol,
                         fill_price,
                         total_cost,
-                        self._cash,
+                        self._ledger.cash,
                     )
                     continue
 
             # Check position sufficiency for sells
             if order.side == Side.SELL:
-                pos = self._positions.get(order.symbol)
+                pos = self._ledger.get_position(order.symbol)
                 if pos is None or pos.quantity < order.quantity:
-                    held = pos.quantity if pos else 0
+                    held = pos.quantity if pos is not None else 0
                     logger.warning(
                         "Insufficient position for SELL %d %s (hold %d)",
                         order.quantity,
@@ -257,16 +256,17 @@ class BacktestEngine:
         cost: CostBreakdown,
     ) -> None:
         """Execute a fill: update cash, positions, and record the trade."""
-        gross_value = order.quantity * fill_price
-
-        if order.side == Side.BUY:
-            self._cash -= gross_value + cost.total
-            self._update_position_buy(
-                order.symbol, order.quantity, fill_price, order.strategy_id
+        try:
+            self._ledger.apply_fill(
+                order.symbol,
+                order.side,
+                order.quantity,
+                fill_price,
+                strategy_id=order.strategy_id,
+                cost=cost.total,
             )
-        else:
-            self._cash += gross_value - cost.total
-            self._update_position_sell(order.symbol, order.quantity)
+        except AccountingError as exc:
+            raise BacktestError(str(exc)) from exc
 
         # Record trade
         record = TradeRecord(
@@ -308,94 +308,26 @@ class BacktestEngine:
                 slipped = max(slipped, bar_low)
         return slipped
 
-    # ── Position Management ──────────────────────────────────────────────
-
-    def _update_position_buy(
-        self,
-        symbol: str,
-        quantity: int,
-        price: float,
-        strategy_id: str,
-    ) -> None:
-        """Add to position (weighted average cost)."""
-        if symbol in self._positions:
-            pos = self._positions[symbol]
-            new_qty = pos.quantity + quantity
-            new_avg = (
-                pos.avg_price * pos.quantity + price * quantity
-            ) / new_qty
-            pos.quantity = new_qty
-            pos.avg_price = new_avg
-        else:
-            self._positions[symbol] = _MutablePosition(
-                symbol=symbol,
-                quantity=quantity,
-                avg_price=price,
-                current_price=price,
-                strategy_id=strategy_id,
-            )
-
-    def _update_position_sell(self, symbol: str, quantity: int) -> None:
-        """Reduce position. Removes if fully closed."""
-        if symbol not in self._positions:
-            msg = f"Cannot sell {symbol}: no position"
-            raise BacktestError(msg)
-
-        pos = self._positions[symbol]
-        if quantity > pos.quantity:
-            msg = (
-                f"Cannot sell {quantity} {symbol}: "
-                f"only hold {pos.quantity}"
-            )
-            raise BacktestError(msg)
-
-        pos.quantity -= quantity
-        if pos.quantity == 0:
-            del self._positions[symbol]
-
     def _mark_to_market(self, today_bars: pd.DataFrame) -> None:
         """Update position current_price to today's close."""
         close_prices: dict[str, float] = {}
         for _, row in today_bars.iterrows():
             close_prices[row["symbol"]] = float(row["close"])
-
-        for symbol, pos in self._positions.items():
-            if symbol in close_prices:
-                pos.current_price = close_prices[symbol]
+        self._ledger.mark_prices(close_prices)
 
     # ── Portfolio Accounting ─────────────────────────────────────────────
 
     def _compute_equity(self) -> float:
         """cash + sum(position market values)."""
-        position_value = sum(
-            p.quantity * p.current_price for p in self._positions.values()
-        )
-        return self._cash + position_value
+        return self._ledger.total_equity
 
     def _snapshot(self, current_date: date) -> PortfolioState:
         """Create immutable portfolio snapshot for strategy."""
-        positions = tuple(
-            Position(
-                symbol=p.symbol,
-                quantity=p.quantity,
-                avg_price=p.avg_price,
-                current_price=p.current_price,
-                strategy_id=p.strategy_id,
-            )
-            for p in self._positions.values()
-        )
-        return PortfolioState(
-            cash=self._cash,
-            positions=positions,
-            date=current_date,
-        )
+        return self._ledger.snapshot(current_date)
 
     def _assert_accounting_identity(self, current_date: date) -> None:
         """Verify cash + positions = equity (invariant)."""
-        position_value = sum(
-            p.quantity * p.current_price for p in self._positions.values()
-        )
-        equity = self._cash + position_value
+        equity = self._ledger.total_equity
         # Check for NaN or infinite values
         if not math.isfinite(equity):
             msg = f"Non-finite equity on {current_date}: {equity}"
@@ -576,39 +508,12 @@ class BacktestEngine:
 
     def _reset(self, initial_capital: float) -> None:
         """Reset engine state for a new run."""
-        self._cash = initial_capital
-        self._positions.clear()
+        self._ledger = PortfolioLedger(initial_capital)
         self._trades.clear()
         self._equity_curve.clear()
         self._daily_returns.clear()
         self._pending_orders.clear()
         self._prev_equity = initial_capital
-
-
-class _MutablePosition:
-    """Internal mutable position for engine bookkeeping."""
-
-    __slots__ = (
-        "avg_price",
-        "current_price",
-        "quantity",
-        "strategy_id",
-        "symbol",
-    )
-
-    def __init__(
-        self,
-        symbol: str,
-        quantity: int,
-        avg_price: float,
-        current_price: float,
-        strategy_id: str = "",
-    ) -> None:
-        self.symbol = symbol
-        self.quantity = quantity
-        self.avg_price = avg_price
-        self.current_price = current_price
-        self.strategy_id = strategy_id
 
 
 def _zero_metrics() -> BacktestMetrics:

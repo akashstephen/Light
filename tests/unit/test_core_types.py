@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import datetime
 
+import pytest
+
 from light.core.types import (
     OHLCV,
     AlertLevel,
@@ -122,6 +124,18 @@ class TestPortfolioState:
         expected_cash = 5_000_000.0
         expected_positions = (100 * 2550.0) + (50 * 3750.0)
         assert sample_portfolio.total_equity == expected_cash + expected_positions
+
+    def test_unrealized_pnl(self, sample_portfolio: PortfolioState) -> None:
+        expected = (100 * (2550.0 - 2500.0)) + (50 * (3750.0 - 3800.0))
+        assert sample_portfolio.unrealized_pnl == expected
+
+    def test_net_pnl(self) -> None:
+        portfolio = PortfolioState(
+            cash=1000.0,
+            positions=(Position("RELIANCE", 10, 100.0, 110.0),),
+            realized_pnl=25.0,
+        )
+        assert portfolio.net_pnl == pytest.approx(125.0)
 
     def test_empty_portfolio(self) -> None:
         p = PortfolioState(cash=1_000_000.0, positions=())

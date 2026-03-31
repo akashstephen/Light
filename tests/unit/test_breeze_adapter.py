@@ -248,6 +248,70 @@ class TestPaperBroker:
         assert result.avg_fill_price == 2500.0
         assert result.broker_order_id is not None
 
+    def test_market_order_uses_seeded_quote(self) -> None:
+        broker = PaperBroker()
+        broker.connect({})
+        broker.set_quote("RELIANCE", Exchange.NSE, last=2500.0, bid=2499.0, ask=2501.0)
+        order = BrokerOrder(
+            symbol="RELIANCE",
+            exchange=Exchange.NSE,
+            side=Side.BUY,
+            order_type=OrderType.MARKET,
+            quantity=10,
+        )
+        result = broker.place_order(order)
+        assert result.status == OrderStatus.FILLED
+        assert result.avg_fill_price == 2501.0
+
+    def test_market_order_without_price_reference_is_rejected(self) -> None:
+        broker = PaperBroker()
+        broker.connect({})
+        order = BrokerOrder(
+            symbol="RELIANCE",
+            exchange=Exchange.NSE,
+            side=Side.BUY,
+            order_type=OrderType.MARKET,
+            quantity=10,
+        )
+        result = broker.place_order(order)
+        assert result.status == OrderStatus.REJECTED
+        assert "price reference" in result.metadata["rejection_reason"].lower()
+
+    def test_partial_fill_respects_available_quantity(self) -> None:
+        broker = PaperBroker()
+        broker.connect({})
+        broker.set_quote("INFY", Exchange.NSE, last=1500.0, bid=1499.0, ask=1501.0)
+        broker.set_available_quantity("INFY", Exchange.NSE, 7)
+        order = BrokerOrder(
+            symbol="INFY",
+            exchange=Exchange.NSE,
+            side=Side.BUY,
+            order_type=OrderType.MARKET,
+            quantity=20,
+        )
+        result = broker.place_order(order)
+        assert result.status == OrderStatus.PARTIALLY_FILLED
+        assert result.filled_quantity == 7
+        positions = broker.get_positions()
+        assert len(positions) == 1
+        assert positions[0].quantity == 7
+
+    def test_fill_records_configured_latency_timestamps(self) -> None:
+        broker = PaperBroker(latency_ms=250)
+        broker.connect({})
+        broker.set_quote("HDFCBANK", Exchange.NSE, last=1600.0, bid=1599.0, ask=1601.0)
+        order = BrokerOrder(
+            symbol="HDFCBANK",
+            exchange=Exchange.NSE,
+            side=Side.BUY,
+            order_type=OrderType.MARKET,
+            quantity=5,
+        )
+        result = broker.place_order(order)
+        assert result.submitted_at is not None
+        assert result.filled_at is not None
+        assert result.filled_at > result.submitted_at
+
     def test_position_updated_on_fill(self) -> None:
         broker = PaperBroker()
         broker.connect({})
@@ -267,8 +331,17 @@ class TestPaperBroker:
     def test_cancel_order(self) -> None:
         broker = PaperBroker()
         broker.connect({})
-        order = BrokerOrder(symbol="TCS", side=Side.BUY, quantity=5, limit_price=3000.0)
+        broker.set_quote("TCS", Exchange.NSE, last=3000.0, bid=2999.0, ask=3001.0)
+        order = BrokerOrder(
+            symbol="TCS",
+            exchange=Exchange.NSE,
+            side=Side.BUY,
+            order_type=OrderType.LIMIT,
+            quantity=5,
+            limit_price=2990.0,
+        )
         placed = broker.place_order(order)
+        assert placed.status == OrderStatus.PLACED
         result = broker.cancel_order(placed.broker_order_id or "")
         assert result.status == OrderStatus.CANCELLED
 

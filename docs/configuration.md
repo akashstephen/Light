@@ -54,7 +54,7 @@ data/
 │   ├── futures/{underlying}/ # Futures data
 │   ├── options/{underlying}/ # Options data
 │   ├── vix/                # India VIX daily
-│   └── universes/          # Index membership change logs
+│   └── universes/          # PIT universe history + legacy change logs
 └── light.duckdb            # DuckDB database
 ```
 

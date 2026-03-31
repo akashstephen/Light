@@ -214,18 +214,18 @@ class TestVolTargetingRounding:
 
 
 class TestRiskGatewayZeroValue:
-    """A10: raise on unknown symbol."""
+    """A10: reject unpriced market orders instead of treating them as zero value."""
 
-    def test_unknown_symbol_no_limit_returns_zero_value(self) -> None:
+    def test_unknown_symbol_no_limit_is_rejected(self) -> None:
         from light.core.types import Order, PortfolioState, Side
         from light.execution.risk_gateway import RiskGateway
 
         gw = RiskGateway()
         order = Order(symbol="UNKNOWN", side=Side.BUY, quantity=10, limit_price=None)
         portfolio = PortfolioState(cash=500_000.0, positions=())
-        # Should NOT raise — returns 0.0 value and passes risk checks
         result = gw.check_order(order, portfolio)
-        assert result.passed is True
+        assert result.passed is False
+        assert any("no price reference" in reason.lower() for reason in result.reasons)
 
     def test_known_limit_price_works(self) -> None:
         from light.core.types import Order, PortfolioState, Side

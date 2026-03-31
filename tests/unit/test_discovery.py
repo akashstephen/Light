@@ -38,12 +38,16 @@ def _manifest(**overrides: object) -> dict[str, object]:
 
 def _passing_metrics() -> BacktestMetricsSummary:
     return BacktestMetricsSummary(
-        sharpe_after_costs=1.2,
+        sharpe_after_costs=2.0,
         max_drawdown=0.10,
         profit_factor=1.8,
         worst_regime_sharpe=0.6,
         param_sensitivity_cv=0.15,
         n_trades=200,
+        passes_walk_forward=True,
+        effective_oos_windows=4,
+        n_strategies_tested=3,
+        n_observations=252,
     )
 
 
@@ -55,6 +59,10 @@ def _failing_metrics() -> BacktestMetricsSummary:
         worst_regime_sharpe=-0.1,
         param_sensitivity_cv=0.5,
         n_trades=20,
+        passes_walk_forward=False,
+        effective_oos_windows=1,
+        n_strategies_tested=50,
+        n_observations=60,
     )
 
 
@@ -262,12 +270,55 @@ class TestGates:
         assert result.regime_gate is True
         assert result.stability_gate is True
         assert result.significance_gate is True
+        assert result.walk_forward_gate is True
 
     def test_custom_thresholds(self, tmp_path: Path) -> None:
         gates = GateThresholds(min_sharpe_after_costs=2.0)
         engine = HypothesisDiscoveryEngine(registry_dir=tmp_path, gates=gates)
         result = engine.evaluate_gates(_passing_metrics())
-        assert result.sharpe_gate is False  # 1.2 < 2.0
+        assert result.sharpe_gate is True
+
+    def test_many_trials_fail_deflated_sharpe_gate(self, tmp_path: Path) -> None:
+        engine = HypothesisDiscoveryEngine(registry_dir=tmp_path)
+        result = engine.evaluate_gates(
+            BacktestMetricsSummary(
+                sharpe_after_costs=2.0,
+                max_drawdown=0.10,
+                profit_factor=1.8,
+                worst_regime_sharpe=0.6,
+                param_sensitivity_cv=0.10,
+                n_trades=200,
+                passes_walk_forward=True,
+                effective_oos_windows=4,
+                n_strategies_tested=50,
+                n_observations=252,
+            )
+        )
+        assert result.significance_gate is False
+        assert result.deflated_sharpe < 0.95
+        assert any(
+            "Deflated Sharpe" in reason for reason in result.failure_reasons
+        )
+
+    def test_walk_forward_evidence_is_required(self, tmp_path: Path) -> None:
+        engine = HypothesisDiscoveryEngine(registry_dir=tmp_path)
+        result = engine.evaluate_gates(
+            BacktestMetricsSummary(
+                sharpe_after_costs=2.0,
+                max_drawdown=0.10,
+                profit_factor=1.8,
+                worst_regime_sharpe=0.6,
+                param_sensitivity_cv=0.10,
+                n_trades=200,
+                passes_walk_forward=False,
+                effective_oos_windows=0,
+                n_strategies_tested=3,
+                n_observations=252,
+            )
+        )
+        assert result.walk_forward_gate is False
+        assert result.all_passed is False
+        assert any("Walk-forward" in reason for reason in result.failure_reasons)
 
 
 # ── Generators ───────────────────────────────────────────────────────────────
@@ -401,6 +452,8 @@ class TestDataStructures:
             regime_gate=True,
             stability_gate=True,
             significance_gate=True,
+            walk_forward_gate=True,
+            deflated_sharpe=0.99,
         )
         assert result.all_passed is True
 
@@ -412,6 +465,8 @@ class TestDataStructures:
             regime_gate=True,
             stability_gate=True,
             significance_gate=True,
+            walk_forward_gate=True,
+            deflated_sharpe=0.99,
         )
         assert result.all_passed is False
 

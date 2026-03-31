@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from datetime import date
 from typing import TYPE_CHECKING, Any
 
+from light.core.types import OrderType
+
 if TYPE_CHECKING:
     from light.core.types import Order, PortfolioState
 
@@ -58,6 +60,7 @@ class RiskGateway:
         reasons: list[str] = []
 
         self._check_blocked_symbol(order, reasons)
+        self._check_market_price_reference(order, portfolio, reasons)
         self._check_order_value(order, portfolio, reasons)
         self._check_position_concentration(order, portfolio, reasons)
         self._check_daily_order_count(reasons)
@@ -185,6 +188,18 @@ class RiskGateway:
                 f"Open positions {len(existing_symbols)} "
                 f"would exceed max {self._limits.max_open_positions}"
             )
+
+    def _check_market_price_reference(
+        self, order: Order, portfolio: PortfolioState, reasons: list[str]
+    ) -> None:
+        if order.order_type not in {OrderType.MARKET, OrderType.SL_M}:
+            return
+        if _estimate_order_value(order, portfolio) > 0.0:
+            return
+        reasons.append(
+            f"Market order {order.symbol} has no price reference; "
+            "provide limit_price or an existing marked position"
+        )
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────────

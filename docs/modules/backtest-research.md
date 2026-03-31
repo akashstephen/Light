@@ -8,7 +8,7 @@ research registries, feature store, and dashboard layers.
 ## Table of Contents
 
 - [BacktestEngine](#backtestengine) — event-driven simulation with next-bar execution
-- [WalkForwardValidator](#walkforwardvalidator) — anchored expanding windows with bootstrap CIs
+- [WalkForwardValidator](#walkforwardvalidator) — explicit fit/evaluate windows with conservative OOS gates
 - [HypothesisRegistry](#hypothesisregistry) — pre-registration lifecycle management
 - [StrategyRegistry](#strategyregistry) — strategy lifecycle from research to production
 - [FeatureStore](#featurestore) — versioned Parquet feature caching
@@ -37,7 +37,8 @@ three core invariants:
    reduce proceeds on sells.
 
 Additionally, fill prices include asymmetric slippage (BUY slips up, SELL slips
-down), and the strategy only ever sees immutable `PortfolioState` snapshots.
+down), the engine keeps state through the shared `PortfolioLedger`, and the
+strategy only ever sees immutable `PortfolioState` snapshots.
 
 ### Constructor
 
@@ -94,14 +95,12 @@ Executes the full backtest. The **event loop per bar** proceeds as:
 
 | Method | Behavior |
 |--------|----------|
-| `_compute_equity()` | Returns `cash + Σ(qty × current_price)`. |
-| `_snapshot(current_date)` | Returns an immutable `PortfolioState(cash, positions, date)`. |
+| `_compute_equity()` | Returns `cash + Σ(qty × current_price)` from the shared ledger. |
+| `_snapshot(current_date)` | Returns an immutable `PortfolioState(cash, positions, date, realized_pnl)`. |
 | `_assert_accounting_identity(current_date)` | Raises `BacktestError` on NaN, ±∞, or negative equity. |
 | `_fill_pending_orders(current_date, today_bars)` | Iterates queued orders; applies slippage and costs; validates sufficient cash for buys. |
-| `_execute_fill(fill_date, signal_date, order, fill_price, cost)` | BUY deducts `gross + costs` from cash; SELL adds `gross − costs`. Records `TradeRecord`. |
+| `_execute_fill(fill_date, signal_date, order, fill_price, cost)` | Delegates fill accounting to the shared ledger, then records `TradeRecord`. |
 | `_apply_slippage(price, side)` | BUY: `price × (1 + bps/10 000)`. SELL: `price × (1 − bps/10 000)`. Rounded to 2 decimals. |
-| `_update_position_buy(symbol, quantity, price, strategy_id)` | Creates or updates position with weighted-average cost. |
-| `_update_position_sell(symbol, quantity)` | Reduces quantity; removes position when fully closed. |
 | `_mark_to_market(today_bars)` | Updates all held positions' `current_price` to today's close. |
 | `_validate_data(data)` | Requires columns `{symbol, date, open, high, low, close, volume}`. |
 | `_reset(initial_capital)` | Clears cash, positions, trades, and equity curve. |
@@ -135,8 +134,9 @@ Round-trip PnL is matched FIFO per symbol:
 ### Purpose
 
 Orchestrates **walk-forward out-of-sample (OOS) validation** using anchored
-expanding windows. Each OOS window runs independently, and statistical gates
-evaluate overall robustness before a strategy may be promoted.
+expanding windows with an explicit training phase. Promotion statistics are now
+computed from a conservative non-overlapping OOS subset rather than from every
+possibly dependent window.
 
 ### Constructor
 
@@ -153,12 +153,18 @@ Uses default `WalkForwardConfig` when `None`.
 ```python
 min_train_days:    int   = 504     # ~2 years
 test_days:         int   = 126     # ~6 months
-step_days:         int   = 63      # ~3 months
+step_days:         int   = 126     # default non-overlapping OOS windows
+embargo_days:      int   = 5
 min_oos_sharpe:    float = 0.3
 max_oos_drawdown:  float = -0.25   # −25%
 min_profitable_pct: float = 0.5    # 50% of windows
 bootstrap_samples: int   = 1000
 confidence_level:  float = 0.95
+bootstrap_block_size: int = 5
+min_independent_windows: int = 3
+n_strategies_tested: int = 1
+min_deflated_sharpe: float = 0.95
+risk_free_rate:     float = 0.06
 ```
 
 ### Public Methods
@@ -174,12 +180,12 @@ generate_windows(
 Creates anchored expanding train/test splits:
 
 - Training always starts at `trading_dates[0]` and grows.
-- Test window is a fixed-length slice immediately after training.
+- Test window is a fixed-length slice after a configurable embargo.
 - Window slides forward by `step_days` after each iteration.
 - Stops when insufficient dates remain.
 
-**Raises** `BacktestError` if fewer than `min_train_days + test_days` trading
-days are available.
+**Raises** `BacktestError` if fewer than
+`min_train_days + embargo_days + test_days` trading days are available.
 
 #### `run(engine, strategy_factory, data, base_config) → WalkForwardResult`
 
@@ -195,28 +201,36 @@ run(
 Executes the walk-forward analysis. For each window:
 
 1. Creates a fresh strategy via `strategy_factory`.
-2. Runs the backtest on the OOS test period (with historical data for lookback).
-3. Records OOS return, Sharpe, drawdown, and trade count.
+2. Requires the strategy to implement `fit(data, train_start, train_end)` and
+   fits it using train-window data only.
+3. Runs the backtest on the OOS test period while still allowing historical
+   lookback through the backtest engine's point-in-time data slicing.
+4. Records OOS return, raw Sharpe, risk-free-adjusted Sharpe, drawdown, trade
+   count, and observation count.
 
 Returns a `WalkForwardResult` with aggregate statistics and gate evaluation.
 
 ### Gate Evaluation
 
-`_evaluate(windows)` computes aggregate statistics and applies pass/fail gates:
+`_evaluate(...)` first selects a non-overlapping OOS subset for inference, then
+computes conservative pass/fail gates:
 
 | Statistic                 | Gate Rule |
 |---------------------------|-----------|
 | `mean_oos_return`         | Informational. |
-| `mean_oos_sharpe`         | Fails if `< min_oos_sharpe`. |
+| `mean_oos_sharpe`         | Mean risk-free-adjusted Sharpe across the independent OOS subset. |
+| `aggregate_oos_sharpe`    | Fails if `< min_oos_sharpe`. |
 | `worst_oos_drawdown`      | Fails if `< max_oos_drawdown`. |
 | `pct_profitable_windows`  | Fails if `< min_profitable_pct`. |
-| `sharpe_ci_lower/upper`   | Fails if 95 % bootstrap CI includes zero. |
+| `effective_window_count`  | Fails if `< min_independent_windows`. |
+| `sharpe_ci_lower/upper`   | Fails if the 95 % block-bootstrap Sharpe CI includes zero. |
+| `deflated_sharpe`         | Fails if `< min_deflated_sharpe`. |
 
 #### Bootstrap Confidence Intervals
 
-`_bootstrap_ci(values, n_samples, confidence)` draws `n_samples` resamples
-(with replacement), computes the mean of each, and returns percentile-based
-bounds at `(1 − confidence)/2` and `1 − (1 − confidence)/2`.
+`_block_bootstrap_sharpe_ci(...)` resamples short contiguous blocks of pooled OOS
+daily returns to preserve serial dependence within each test window. The older
+`_bootstrap_ci(...)` helper remains only for direct math tests.
 
 ### Data Classes
 
@@ -229,22 +243,29 @@ bounds at `(1 − confidence)/2` and `1 − (1 − confidence)/2`.
 | `train_end`        | `date`  | End of expanding training set. |
 | `test_start`       | `date`  | First OOS date. |
 | `test_end`         | `date`  | Last OOS date. |
+| `trained`          | `bool`  | Whether the explicit `fit(...)` phase completed. |
 | `oos_return`       | `float` | OOS total return (default `0.0`). |
 | `oos_sharpe`       | `float` | OOS annualized Sharpe (default `0.0`). |
+| `oos_risk_free_sharpe` | `float` | OOS annualized Sharpe using `risk_free_rate`. |
 | `oos_max_drawdown` | `float` | OOS peak-to-trough (default `0.0`). |
 | `oos_trades`       | `int`   | Number of OOS trades (default `0`). |
+| `oos_observations` | `int`   | Number of OOS daily-return observations. |
 
 **`WalkForwardResult`**
 
 | Field                     | Type                           | Description |
 |---------------------------|--------------------------------|-------------|
 | `windows`                 | `tuple[WalkForwardWindow, ...]`| All completed windows. |
+| `evaluation_window_ids`   | `tuple[int, ...]`              | Non-overlapping OOS subset used for inference. |
+| `effective_window_count`  | `int`                          | Count of independent OOS windows used for gating. |
 | `mean_oos_return`         | `float`                        | Mean OOS return. |
-| `mean_oos_sharpe`         | `float`                        | Mean OOS Sharpe. |
+| `mean_oos_sharpe`         | `float`                        | Mean risk-free-adjusted OOS Sharpe. |
+| `aggregate_oos_sharpe`    | `float`                        | Pooled OOS Sharpe from independent daily returns. |
 | `worst_oos_drawdown`      | `float`                        | Worst OOS drawdown. |
 | `pct_profitable_windows`  | `float`                        | Fraction with return > 0. |
 | `sharpe_ci_lower`         | `float`                        | 95 % CI lower bound. |
 | `sharpe_ci_upper`         | `float`                        | 95 % CI upper bound. |
+| `deflated_sharpe`         | `float`                        | Multiple-testing-aware DSR for the pooled OOS Sharpe. |
 | `passes_gate`             | `bool`                         | Overall pass/fail. |
 | `gate_reasons`            | `tuple[str, ...]`              | Failure messages (empty if passes). |
 
@@ -558,18 +579,29 @@ def feature_func(ohlcv: pd.DataFrame) -> pd.DataFrame:
     ...
 ```
 
-#### `compute_feature(name, ohlcv, *, force=False) → DataFrame`
+#### `compute_feature(name, ohlcv, *, as_of=None, window_end=None, force=False) → DataFrame`
 
 ```python
 compute_feature(
     name: str,
     ohlcv: pd.DataFrame,
     *,
+    as_of: date | None = None,
+    window_end: date | None = None,
     force: bool = False,
 ) -> pd.DataFrame
 ```
 
 Computes (or retrieves from cache) a registered feature.
+
+Feature computation now requires an explicit right-edge temporal boundary:
+
+- `as_of` lets `FeatureStore` take a larger frame and filter it down to rows
+  with `date <= as_of` before the feature function runs.
+- `window_end` asserts that the caller has already provided a bounded input
+  window and asks `FeatureStore` to reject any future rows beyond that date.
+
+Passing neither boundary, or both at once, raises `DataError`.
 
 **Cache logic:**
 
@@ -577,12 +609,43 @@ Computes (or retrieves from cache) a registered feature.
 2. Cache hit with matching hashes → return cached DataFrame.
 3. Otherwise → recompute, validate output, cache as Parquet, update catalog.
 
-The `data_hash` includes the full frame contents rather than only shape or
-boundary rows, so interior-row corruption cannot produce a false cache hit.
+The `data_hash` is computed on the normalized, boundary-respecting input frame
+rather than the raw caller frame, so rows beyond `as_of` do not affect cache
+identity or feature values.
 
-Output must include `symbol` and `date` columns; raises `DataError` otherwise.
+Output must include `symbol` and `date` columns; rows beyond the chosen
+boundary are rejected with `DataError`.
 
 **Raises** `DataNotFoundError` if the feature is not registered.
+
+#### `compute_feature_as_of(name, ohlcv, as_of, *, force=False) → DataFrame`
+
+```python
+compute_feature_as_of(
+    name: str,
+    ohlcv: pd.DataFrame,
+    as_of: date,
+    *,
+    force: bool = False,
+) -> pd.DataFrame
+```
+
+Convenience wrapper for point-in-time-safe feature computation from a larger
+historical frame.
+
+#### `compute_feature_window(name, ohlcv, *, window_end, force=False) → DataFrame`
+
+```python
+compute_feature_window(
+    name: str,
+    ohlcv: pd.DataFrame,
+    *,
+    window_end: date,
+    force: bool = False,
+) -> pd.DataFrame
+```
+
+Convenience wrapper for caller-sliced, already-windowed input.
 
 #### `get_feature(name, symbols, start_date, end_date) → DataFrame`
 
@@ -609,7 +672,8 @@ list_features() -> list[dict[str, Any]]
 ```
 
 Returns catalog metadata for every registered feature: `name`, `description`,
-`code_hash`, `data_hash`, `row_count`, `dependencies`, `updated_at`.
+`code_hash`, `data_hash`, `row_count`, `dependencies`, `computed_through`, and
+`updated_at`.
 
 #### `invalidate(name) → bool`
 

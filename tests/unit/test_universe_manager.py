@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date
 from typing import TYPE_CHECKING
 
+import pandas as pd
 import pytest
 
 from light.core.errors import DataNotFoundError
+from light.data.symbol_master import SymbolMaster
 from light.data.universe_manager import UniverseManager
 
 if TYPE_CHECKING:
@@ -20,6 +23,52 @@ if TYPE_CHECKING:
 def um(tmp_path: Path) -> UniverseManager:
     """UniverseManager with temporary data directory."""
     return UniverseManager(tmp_path)
+
+
+@pytest.fixture()
+def master(tmp_path: Path) -> SymbolMaster:
+    """SymbolMaster with historical-name continuity for universe tests."""
+    master_file = tmp_path / "symbol_master.json"
+    master_file.write_text(
+        json.dumps(
+            [
+                {
+                    "nse_symbol": "RELIANCE",
+                    "isin": "INE002A01018",
+                    "name": "Reliance Industries Limited",
+                    "listing_date": "2000-01-01",
+                },
+                {
+                    "nse_symbol": "INFY",
+                    "isin": "INE009A01021",
+                    "name": "Infosys Limited",
+                    "listing_date": "1993-06-01",
+                },
+                {
+                    "nse_symbol": "HDFCBANK",
+                    "isin": "INE040A01034",
+                    "name": "HDFC Bank Limited",
+                    "listing_date": "1998-01-01",
+                    "previous_symbols": ["HDFC"],
+                },
+                {
+                    "nse_symbol": "WIPRO",
+                    "isin": "INE075A01022",
+                    "name": "Wipro Limited",
+                    "listing_date": "2000-01-01",
+                },
+            ],
+            indent=2,
+        )
+        + "\n"
+    )
+    return SymbolMaster(master_file)
+
+
+@pytest.fixture()
+def um_with_master(tmp_path: Path, master: SymbolMaster) -> UniverseManager:
+    """UniverseManager wired to a SymbolMaster for ISIN-backed PIT history."""
+    return UniverseManager(tmp_path, symbol_master=master)
 
 
 def _setup_nifty50(um: UniverseManager) -> None:
@@ -180,6 +229,156 @@ class TestLoadCSV:
         csv_path.write_text("name,value\nA,1\n")
         with pytest.raises(ValueError, match="columns"):
             um.load_membership_csv("test", csv_path)
+
+
+class TestSnapshotHistory:
+    def test_snapshot_loader_preserves_pit_symbols(
+        self, um_with_master: UniverseManager
+    ) -> None:
+        snapshots = pd.DataFrame(
+            {
+                "date": [
+                    date(2023, 6, 30),
+                    date(2023, 6, 30),
+                    date(2023, 7, 1),
+                    date(2023, 7, 1),
+                    date(2024, 3, 1),
+                    date(2024, 3, 1),
+                    date(2024, 3, 1),
+                ],
+                "symbol": [
+                    "RELIANCE",
+                    "HDFC",
+                    "RELIANCE",
+                    "HDFCBANK",
+                    "RELIANCE",
+                    "HDFCBANK",
+                    "WIPRO",
+                ],
+            }
+        )
+
+        count = um_with_master.load_membership_snapshots(
+            "nifty50", snapshots
+        )
+        assert count == 7
+
+        members_before = um_with_master.get_members(
+            "nifty50", date(2023, 6, 30)
+        )
+        assert "HDFC" in members_before
+        assert "HDFCBANK" not in members_before
+
+        members_after = um_with_master.get_members(
+            "nifty50", date(2023, 7, 1)
+        )
+        assert "HDFC" not in members_after
+        assert "HDFCBANK" in members_after
+        assert um_with_master.is_member(
+            "INE040A01034", "nifty50", date(2023, 7, 1)
+        )
+
+        records_before = um_with_master.get_member_records(
+            "nifty50", date(2023, 6, 30)
+        )
+        hdfc_before = records_before.loc[
+            records_before["symbol"] == "HDFC"
+        ].iloc[0]
+        assert hdfc_before["isin"] == "INE040A01034"
+
+        records_after = um_with_master.get_member_records(
+            "nifty50", date(2024, 3, 1)
+        )
+        assert set(records_after["symbol"]) == {
+            "RELIANCE",
+            "HDFCBANK",
+            "WIPRO",
+        }
+
+    def test_snapshot_history_changes_ignore_identity_rename(
+        self, um_with_master: UniverseManager
+    ) -> None:
+        snapshots = pd.DataFrame(
+            {
+                "date": [
+                    date(2023, 6, 30),
+                    date(2023, 6, 30),
+                    date(2023, 7, 1),
+                    date(2023, 7, 1),
+                ],
+                "symbol": [
+                    "RELIANCE",
+                    "HDFC",
+                    "RELIANCE",
+                    "HDFCBANK",
+                ],
+            }
+        )
+        um_with_master.load_membership_snapshots("nifty50", snapshots)
+
+        changes = um_with_master.get_changes(
+            "nifty50", date(2023, 7, 1), date(2023, 7, 31)
+        )
+        assert changes.empty
+
+    def test_history_changes_prefer_canonical_history_over_legacy_log(
+        self, um_with_master: UniverseManager, tmp_path: Path
+    ) -> None:
+        snapshots = pd.DataFrame(
+            {
+                "date": [date(2023, 6, 30), date(2023, 6, 30)],
+                "symbol": ["RELIANCE", "HDFC"],
+            }
+        )
+        um_with_master.load_membership_snapshots("nifty50", snapshots)
+
+        stale_changes_csv = tmp_path / "stale_changes.csv"
+        stale_changes_csv.write_text(
+            "date,symbol,action\n"
+            "2023-07-01,INFY,ADD\n"
+        )
+        um_with_master.load_membership_csv("nifty50", stale_changes_csv)
+
+        changes = um_with_master.get_changes(
+            "nifty50", date(2023, 7, 1), date(2023, 7, 31)
+        )
+        assert changes.empty
+
+    def test_snapshot_loader_rejects_duplicate_identity(
+        self, um_with_master: UniverseManager
+    ) -> None:
+        snapshots = pd.DataFrame(
+            {
+                "date": [date(2023, 7, 1), date(2023, 7, 1)],
+                "symbol": ["HDFC", "HDFCBANK"],
+            }
+        )
+
+        with pytest.raises(ValueError, match="Duplicate membership identity"):
+            um_with_master.load_membership_snapshots("nifty50", snapshots)
+
+    def test_load_snapshot_csv(
+        self, um_with_master: UniverseManager, tmp_path: Path
+    ) -> None:
+        csv_path = tmp_path / "snapshots.csv"
+        csv_path.write_text(
+            "date,symbol\n"
+            "2020-01-01,RELIANCE\n"
+            "2020-01-01,INFY\n"
+            "2021-01-01,INFY\n"
+        )
+
+        count = um_with_master.load_snapshot_csv("snapshot_index", csv_path)
+        assert count == 3
+        assert um_with_master.available_indices() == ["snapshot_index"]
+        assert set(
+            um_with_master.get_members(
+                "snapshot_index", date(2020, 6, 1)
+            )
+        ) == {"RELIANCE", "INFY"}
+        assert um_with_master.get_members(
+            "snapshot_index", date(2021, 6, 1)
+        ) == ["INFY"]
 
 
 # ── add_change Tests ─────────────────────────────────────────────────────────

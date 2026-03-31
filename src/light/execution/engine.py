@@ -15,6 +15,7 @@ from light.core.types import (
     InstrumentType,
     Order,
     OrderStatus,
+    OrderType,
     ProductType,
     Side,
     Trade,
@@ -154,7 +155,8 @@ class ExecutionEngine:
             )
 
         # 2. Risk check
-        risk_result = self._risk_gateway.check_order(signal, portfolio)
+        risk_order = self._prepare_risk_order(signal)
+        risk_result = self._risk_gateway.check_order(risk_order, portfolio)
         if not risk_result.passed:
             self._orders_rejected += 1
             reason = "; ".join(risk_result.reasons)
@@ -206,12 +208,60 @@ class ExecutionEngine:
                 rejection_reason=f"Broker error: {exc}",
             )
 
+        cost: CostBreakdown | None = None
+        if (
+            filled_order.status in {OrderStatus.FILLED, OrderStatus.PARTIALLY_FILLED}
+            and filled_order.filled_quantity > 0
+        ):
+            try:
+                cost = self._compute_cost(filled_order)
+            except Exception as exc:
+                reason = f"Cost computation failed: {exc}"
+                logger.error(reason)
+                self._order_manager.update_status(
+                    broker_order.order_id,
+                    OrderStatus.REJECTED,
+                    broker_order_id=filled_order.broker_order_id,
+                )
+                self._orders_rejected += 1
+                if self._alert_dispatcher is not None:
+                    self._alert_dispatcher.on_order_rejected(
+                        order_id=signal.symbol,
+                        reason=reason,
+                    )
+                return ExecutionReport(
+                    order=signal,
+                    accepted=False,
+                    rejection_reason=reason,
+                )
+
         # 4. Update OrderManager with broker response
         self._sync_order_status(broker_order.order_id, filled_order)
 
-        # 5. Handle fill (full or partial)
-        cost: CostBreakdown | None = None
-        if filled_order.status in {OrderStatus.FILLED, OrderStatus.PARTIALLY_FILLED}:
+        # 5. Handle explicit broker rejection
+        if filled_order.status == OrderStatus.REJECTED:
+            self._orders_rejected += 1
+            reason = filled_order.metadata.get(
+                "rejection_reason",
+                "Broker rejected order",
+            )
+            logger.info("Order rejected by broker: %s", reason)
+            if self._alert_dispatcher is not None:
+                self._alert_dispatcher.on_order_rejected(
+                    order_id=signal.symbol,
+                    reason=reason,
+                )
+            return ExecutionReport(
+                order=signal,
+                accepted=False,
+                rejection_reason=reason,
+            )
+
+        # 6. Handle fill (full or partial)
+        if (
+            filled_order.status in {OrderStatus.FILLED, OrderStatus.PARTIALLY_FILLED}
+            and filled_order.filled_quantity > 0
+        ):
             if filled_order.status == OrderStatus.FILLED:
                 self._orders_filled += 1
             self._position_tracker.apply_fill(
@@ -220,8 +270,8 @@ class ExecutionEngine:
                 quantity=filled_order.filled_quantity,
                 price=filled_order.avg_fill_price,
                 strategy_id=signal.strategy_id,
+                cost=0.0 if cost is None else cost.total,
             )
-            cost = self._compute_cost(filled_order)
             if self._alert_dispatcher is not None:
                 self._alert_dispatcher.on_trade_executed(
                     symbol=filled_order.symbol,
@@ -278,21 +328,46 @@ class ExecutionEngine:
                 order_id, OrderStatus.REJECTED,
             )
 
-    def _compute_cost(self, filled_order: BrokerOrder) -> CostBreakdown | None:
+    def _compute_cost(self, filled_order: BrokerOrder) -> CostBreakdown:
         """Compute transaction costs for a filled order."""
+        trade = Trade(
+            symbol=filled_order.symbol,
+            side=filled_order.side,
+            quantity=filled_order.filled_quantity,
+            price=filled_order.avg_fill_price,
+            instrument_type=self._infer_instrument_type(filled_order),
+            exchange=filled_order.exchange,
+        )
+        return self._cost_engine.compute_costs(trade)
+
+    def _prepare_risk_order(self, signal: Order) -> Order:
+        """Augment unpriced market orders with a broker quote for risk checks."""
+        if signal.limit_price is not None:
+            return signal
+        if signal.order_type not in {OrderType.MARKET, OrderType.SL_M}:
+            return signal
+
         try:
-            trade = Trade(
-                symbol=filled_order.symbol,
-                side=filled_order.side,
-                quantity=filled_order.filled_quantity,
-                price=filled_order.avg_fill_price,
-                instrument_type=self._infer_instrument_type(filled_order),
-                exchange=filled_order.exchange,
-            )
-            return self._cost_engine.compute_costs(trade)
+            quote = self._broker.get_quote(signal.symbol, "NSE")
         except Exception:
-            logger.exception("Cost computation failed for %s", filled_order.order_id)
-            return None
+            return signal
+
+        price = self._extract_quote_reference(signal.side, quote)
+        if price is None:
+            return signal
+        return replace(signal, limit_price=price)
+
+    @staticmethod
+    def _extract_quote_reference(
+        side: Side,
+        quote: dict[str, Any],
+    ) -> float | None:
+        fields = ("ask", "last", "ltp") if side is Side.BUY else ("bid", "last", "ltp")
+        for field in fields:
+            value = quote.get(field)
+            if isinstance(value, int | float) and value > 0:
+                return float(value)
+        return None
 
     @staticmethod
     def _infer_instrument_type(order: BrokerOrder) -> InstrumentType:

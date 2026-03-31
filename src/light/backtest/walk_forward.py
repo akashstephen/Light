@@ -4,9 +4,10 @@ Splits data into rolling train/test windows, runs backtest on each,
 and evaluates whether a strategy passes statistical gates.
 
 Key design:
-- Anchored expanding window (train grows, test fixed)
-- Bootstrap confidence intervals on OOS performance
-- Pass/fail gate based on Sharpe, drawdown, and consistency
+- Anchored expanding window with explicit fit/evaluate separation
+- Dependency-aware gate evaluation over non-overlapping OOS windows
+- Block-bootstrap confidence intervals on pooled OOS daily returns
+- Pass/fail gate based on Sharpe, drawdown, consistency, and DSR
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from scipy.stats import bootstrap as scipy_bootstrap  # type: ignore[import-unty
 from scipy.stats import norm
 
 from light.core.errors import BacktestError
+from light.core.protocols import TrainableStrategyProtocol
 
 if TYPE_CHECKING:
     from datetime import date
@@ -44,10 +46,13 @@ class WalkForwardWindow:
     test_start: date
     test_end: date
     # Filled after running
+    trained: bool = False
     oos_return: float = 0.0
     oos_sharpe: float = 0.0
+    oos_risk_free_sharpe: float = 0.0
     oos_max_drawdown: float = 0.0
     oos_trades: int = 0
+    oos_observations: int = 0
 
 
 @dataclass(frozen=True)
@@ -55,12 +60,16 @@ class WalkForwardResult:
     """Complete walk-forward analysis result."""
 
     windows: tuple[WalkForwardWindow, ...]
+    evaluation_window_ids: tuple[int, ...]
+    effective_window_count: int
     mean_oos_return: float
     mean_oos_sharpe: float
+    aggregate_oos_sharpe: float
     worst_oos_drawdown: float
     pct_profitable_windows: float
     sharpe_ci_lower: float
     sharpe_ci_upper: float
+    deflated_sharpe: float
     passes_gate: bool
     gate_reasons: tuple[str, ...]
 
@@ -71,12 +80,18 @@ class WalkForwardConfig:
 
     min_train_days: int = 504  # ~2 years
     test_days: int = 126  # ~6 months
-    step_days: int = 63  # ~3 months overlap
+    step_days: int = 126  # default to non-overlapping OOS windows
+    embargo_days: int = 5  # gap between train and test to reduce spillover
     min_oos_sharpe: float = 0.3
     max_oos_drawdown: float = -0.25
     min_profitable_pct: float = 0.5
     bootstrap_samples: int = 1000
     confidence_level: float = 0.95
+    bootstrap_block_size: int = 5
+    min_independent_windows: int = 3
+    n_strategies_tested: int = 1
+    min_deflated_sharpe: float = 0.95
+    risk_free_rate: float = 0.06
 
 
 class WalkForwardAnalyzer:
@@ -98,15 +113,17 @@ class WalkForwardAnalyzer:
         Uses anchored expanding window:
         - Train always starts at the beginning
         - Test window slides forward by step_days
+        - Embargo inserts a configurable gap between train and test
         """
         n = len(trading_dates)
         min_train = self.config.min_train_days
         test_len = self.config.test_days
         step = self.config.step_days
+        embargo = self.config.embargo_days
 
-        if n < min_train + test_len:
+        if n < min_train + embargo + test_len:
             msg = (
-                f"Need at least {min_train + test_len} trading days, "
+                f"Need at least {min_train + embargo + test_len} trading days, "
                 f"got {n}"
             )
             raise BacktestError(msg)
@@ -115,8 +132,8 @@ class WalkForwardAnalyzer:
         window_id = 0
         train_end_idx = min_train - 1
 
-        while train_end_idx + test_len < n:
-            test_start_idx = train_end_idx + 1
+        while train_end_idx + embargo + test_len < n:
+            test_start_idx = train_end_idx + 1 + embargo
             test_end_idx = min(test_start_idx + test_len - 1, n - 1)
 
             windows.append(
@@ -155,6 +172,7 @@ class WalkForwardAnalyzer:
         """
         import pandas as pd
 
+        data = data.copy()
         data["date"] = pd.to_datetime(data["date"]).dt.date
         trading_dates = sorted(data["date"].unique())
 
@@ -162,13 +180,15 @@ class WalkForwardAnalyzer:
         logger.info("Walk-forward: %d windows generated", len(windows))
 
         completed: list[WalkForwardWindow] = []
+        oos_daily_returns: dict[int, list[float]] = {}
 
         for window in windows:
-            # Run OOS backtest on test period
             strategy = strategy_factory()
             oos_result = self._run_window(
                 engine, strategy, data, base_config, window
             )
+            daily_returns = [ret for _, ret in oos_result.daily_returns]
+            oos_daily_returns[window.window_id] = daily_returns
 
             completed_window = WalkForwardWindow(
                 window_id=window.window_id,
@@ -176,22 +196,32 @@ class WalkForwardAnalyzer:
                 train_end=window.train_end,
                 test_start=window.test_start,
                 test_end=window.test_end,
+                trained=True,
                 oos_return=oos_result.metrics.total_return,
                 oos_sharpe=oos_result.metrics.sharpe_ratio,
+                oos_risk_free_sharpe=self._annualized_sharpe(
+                    daily_returns,
+                    self.config.risk_free_rate,
+                ),
                 oos_max_drawdown=oos_result.metrics.max_drawdown,
                 oos_trades=oos_result.metrics.total_trades,
+                oos_observations=len(daily_returns),
             )
             completed.append(completed_window)
 
             logger.info(
-                "Window %d: OOS return=%.2f%%, Sharpe=%.2f, DD=%.2f%%",
+                (
+                    "Window %d: OOS return=%.2f%%, Sharpe=%.2f, "
+                    "RF-Sharpe=%.2f, DD=%.2f%%"
+                ),
                 window.window_id,
                 completed_window.oos_return * 100,
                 completed_window.oos_sharpe,
+                completed_window.oos_risk_free_sharpe,
                 completed_window.oos_max_drawdown * 100,
             )
 
-        return self._evaluate(completed)
+        return self._evaluate(completed, oos_daily_returns)
 
     def _run_window(
         self,
@@ -204,6 +234,21 @@ class WalkForwardAnalyzer:
         """Run a single OOS window backtest."""
         from light.core.types import BacktestConfig as BtConfig
 
+        if not isinstance(strategy, TrainableStrategyProtocol):
+            msg = (
+                "Walk-forward validation requires strategies to implement "
+                "fit(data, train_start, train_end) for explicit train/evaluate "
+                "separation"
+            )
+            raise BacktestError(msg)
+
+        train_mask = (
+            (data["date"] >= window.train_start)
+            & (data["date"] <= window.train_end)
+        )
+        train_data = data[train_mask].copy()
+        strategy.fit(train_data, window.train_start, window.train_end)
+
         oos_config = BtConfig(
             start_date=window.test_start,
             end_date=window.test_end,
@@ -214,11 +259,10 @@ class WalkForwardAnalyzer:
             fill_model=base_config.fill_model,
         )
 
-        # Filter data to include train + test (strategy needs history)
+        # Filter data to include train + embargo + test (strategy needs history)
         mask = data["date"] <= window.test_end
         window_data = data[mask].copy()
 
-        # Temporarily swap engine config
         original_config = engine.config
         engine.config = oos_config
         try:
@@ -229,35 +273,65 @@ class WalkForwardAnalyzer:
         return result
 
     def _evaluate(
-        self, windows: list[WalkForwardWindow]
+        self,
+        windows: list[WalkForwardWindow],
+        daily_returns_by_window: dict[int, list[float]],
     ) -> WalkForwardResult:
         """Evaluate OOS results and apply pass/fail gate."""
-        oos_returns = [w.oos_return for w in windows]
-        oos_sharpes = [w.oos_sharpe for w in windows]
-        oos_drawdowns = [w.oos_max_drawdown for w in windows]
+        evaluation_windows = self._select_independent_windows(windows)
+        evaluation_window_ids = tuple(
+            window.window_id for window in evaluation_windows
+        )
+        oos_returns = [w.oos_return for w in evaluation_windows]
+        oos_sharpes = [w.oos_risk_free_sharpe for w in evaluation_windows]
+        oos_drawdowns = [w.oos_max_drawdown for w in evaluation_windows]
+        oos_daily_returns = [
+            ret
+            for window in evaluation_windows
+            for ret in daily_returns_by_window.get(window.window_id, [])
+        ]
 
         mean_return = float(np.mean(oos_returns))
         mean_sharpe = float(np.mean(oos_sharpes))
+        aggregate_sharpe = self._annualized_sharpe(
+            oos_daily_returns,
+            self.config.risk_free_rate,
+        )
         worst_dd = float(np.min(oos_drawdowns))
-        profitable_pct = sum(1 for r in oos_returns if r > 0) / len(
-            windows
+        profitable_pct = (
+            sum(1 for r in oos_returns if r > 0) / len(evaluation_windows)
         )
 
-        # Bootstrap CI on Sharpe
-        ci_lower, ci_upper = self._bootstrap_ci(
-            oos_sharpes,
-            self.config.bootstrap_samples,
-            self.config.confidence_level,
+        ci_lower, ci_upper = self._block_bootstrap_sharpe_ci(
+            oos_daily_returns,
+            n_samples=self.config.bootstrap_samples,
+            confidence=self.config.confidence_level,
+            block_size=self.config.bootstrap_block_size,
+            risk_free_rate=self.config.risk_free_rate,
+        )
+        dsr = deflated_sharpe_ratio(
+            observed_sr=aggregate_sharpe,
+            n_strategies_tested=self.config.n_strategies_tested,
+            n_observations=len(oos_daily_returns),
+            skewness=self._sample_skewness(oos_daily_returns),
+            kurtosis=self._sample_kurtosis(oos_daily_returns),
         )
 
-        # Gate evaluation
         gate_reasons: list[str] = []
         passes = True
 
-        if mean_sharpe < self.config.min_oos_sharpe:
+        if len(evaluation_windows) < self.config.min_independent_windows:
             passes = False
             gate_reasons.append(
-                f"Mean OOS Sharpe {mean_sharpe:.2f} < "
+                "Insufficient independent OOS windows "
+                f"{len(evaluation_windows)} < "
+                f"{self.config.min_independent_windows}"
+            )
+
+        if aggregate_sharpe < self.config.min_oos_sharpe:
+            passes = False
+            gate_reasons.append(
+                f"Aggregate OOS Sharpe {aggregate_sharpe:.2f} < "
                 f"{self.config.min_oos_sharpe:.2f}"
             )
 
@@ -275,23 +349,107 @@ class WalkForwardAnalyzer:
                 f"{self.config.min_profitable_pct:.0%}"
             )
 
-        if ci_lower < 0:
+        if ci_lower <= 0:
             passes = False
             gate_reasons.append(
-                f"Sharpe CI includes zero [{ci_lower:.2f}, {ci_upper:.2f}]"
+                "Block-bootstrap Sharpe CI includes zero "
+                f"[{ci_lower:.2f}, {ci_upper:.2f}]"
+            )
+
+        if dsr < self.config.min_deflated_sharpe:
+            passes = False
+            gate_reasons.append(
+                f"Deflated Sharpe {dsr:.2%} < "
+                f"{self.config.min_deflated_sharpe:.0%}"
             )
 
         return WalkForwardResult(
             windows=tuple(windows),
+            evaluation_window_ids=evaluation_window_ids,
+            effective_window_count=len(evaluation_windows),
             mean_oos_return=mean_return,
             mean_oos_sharpe=mean_sharpe,
+            aggregate_oos_sharpe=aggregate_sharpe,
             worst_oos_drawdown=worst_dd,
             pct_profitable_windows=profitable_pct,
             sharpe_ci_lower=ci_lower,
             sharpe_ci_upper=ci_upper,
+            deflated_sharpe=dsr,
             passes_gate=passes,
             gate_reasons=tuple(gate_reasons),
         )
+
+    @staticmethod
+    def _select_independent_windows(
+        windows: list[WalkForwardWindow],
+    ) -> list[WalkForwardWindow]:
+        """Select a non-overlapping OOS subset for conservative inference."""
+        selected: list[WalkForwardWindow] = []
+        last_test_end = None
+
+        for window in windows:
+            if last_test_end is None or window.test_start > last_test_end:
+                selected.append(window)
+                last_test_end = window.test_end
+
+        return selected
+
+    @staticmethod
+    def _annualized_sharpe(
+        daily_returns: list[float],
+        risk_free_rate: float,
+    ) -> float:
+        """Compute annualized Sharpe using a configurable annual risk-free rate."""
+        arr = np.array(daily_returns, dtype=np.float64)
+        if arr.size < 2:
+            return 0.0
+
+        daily_rf = risk_free_rate / 252.0
+        excess = arr - daily_rf
+        std = np.std(excess, ddof=1)
+        if std <= 0:
+            return 0.0
+        return float(np.mean(excess) / std * np.sqrt(252))
+
+    @classmethod
+    def _block_bootstrap_sharpe_ci(
+        cls,
+        daily_returns: list[float],
+        n_samples: int,
+        confidence: float,
+        block_size: int,
+        risk_free_rate: float,
+    ) -> tuple[float, float]:
+        """Block-bootstrap Sharpe CI for serially dependent daily returns."""
+        observed = cls._annualized_sharpe(daily_returns, risk_free_rate)
+        if len(daily_returns) < 2:
+            return (observed, observed)
+
+        arr = np.array(daily_returns, dtype=np.float64)
+        block = max(1, min(block_size, len(arr)))
+        starts = np.arange(0, len(arr) - block + 1)
+        rng = np.random.default_rng(42)
+        boot_sharpes = np.empty(n_samples, dtype=np.float64)
+
+        for idx in range(n_samples):
+            samples: list[np.ndarray] = []
+            sample_len = 0
+            while sample_len < len(arr):
+                start = int(rng.choice(starts))
+                chunk = arr[start : start + block]
+                samples.append(chunk)
+                sample_len += len(chunk)
+
+            sample = np.concatenate(samples)[: len(arr)]
+            boot_sharpes[idx] = cls._annualized_sharpe(
+                sample.tolist(),
+                risk_free_rate,
+            )
+
+        alpha = (1 - confidence) / 2
+        lower = float(np.percentile(boot_sharpes, alpha * 100))
+        upper = float(np.percentile(boot_sharpes, (1 - alpha) * 100))
+        return (lower, upper)
 
     @staticmethod
     def _bootstrap_ci(
@@ -301,8 +459,8 @@ class WalkForwardAnalyzer:
     ) -> tuple[float, float]:
         """Compute BCa bootstrap confidence interval for the mean.
 
-        Uses scipy.stats.bootstrap with bias-corrected and accelerated
-        method (Efron, 1987) for better coverage with skewed data.
+        Kept for direct math validation tests; gate evaluation now uses the
+        dependency-aware block bootstrap over OOS daily returns instead.
         """
         if len(values) < 2:
             v = float(values[0]) if values else 0.0
@@ -324,7 +482,6 @@ class WalkForwardAnalyzer:
                 float(result.confidence_interval.high),
             )
         except Exception:
-            # Fallback to percentile if BCa fails (e.g. degenerate data)
             rng = np.random.default_rng(42)
             boot_means = np.array(
                 [
@@ -336,6 +493,30 @@ class WalkForwardAnalyzer:
             lower = float(np.percentile(boot_means, alpha * 100))
             upper = float(np.percentile(boot_means, (1 - alpha) * 100))
             return (lower, upper)
+
+    @staticmethod
+    def _sample_skewness(values: list[float]) -> float:
+        """Estimate return skewness for DSR adjustment."""
+        arr = np.array(values, dtype=np.float64)
+        if arr.size < 3:
+            return 0.0
+        std = np.std(arr, ddof=1)
+        if std <= 0:
+            return 0.0
+        centered = (arr - np.mean(arr)) / std
+        return float(np.mean(centered**3))
+
+    @staticmethod
+    def _sample_kurtosis(values: list[float]) -> float:
+        """Estimate Pearson kurtosis for DSR adjustment."""
+        arr = np.array(values, dtype=np.float64)
+        if arr.size < 4:
+            return 3.0
+        std = np.std(arr, ddof=1)
+        if std <= 0:
+            return 3.0
+        centered = (arr - np.mean(arr)) / std
+        return float(np.mean(centered**4))
 
 
 def deflated_sharpe_ratio(
@@ -372,7 +553,6 @@ def deflated_sharpe_ratio(
     emc = 0.5772156649  # Euler-Mascheroni constant
     n = max(n_strategies_tested, 1)
 
-    # Expected maximum Sharpe from n strategies of noise
     if n == 1:
         sr_star = 0.0
     else:
@@ -380,8 +560,7 @@ def deflated_sharpe_ratio(
         q2 = float(norm.ppf(1.0 - 1.0 / (n * math.e)))
         sr_star = (1 - emc) * q1 + emc * q2
 
-    # Standard error of Sharpe ratio (Lo, 2002)
-    sr2 = observed_sr ** 2
+    sr2 = observed_sr**2
     var_sr = (
         1.0
         + 0.5 * sr2

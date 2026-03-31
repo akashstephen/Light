@@ -125,12 +125,14 @@ class TestGetAllocation:
 
 
 class TestRecordTrade:
-    def test_buy_reduces_equity(self, portfolio: MultiStrategyPortfolio) -> None:
+    def test_buy_keeps_equity_mark_to_market_flat(
+        self, portfolio: MultiStrategyPortfolio
+    ) -> None:
         portfolio.add_strategy("alpha", allocation_pct=0.5, max_drawdown=0.2)
         trade = _trade(side=Side.BUY, quantity=100, price=100.0)
         portfolio.record_trade("alpha", trade)
         alloc = portfolio.get_allocation("alpha")
-        assert alloc.current_equity == 500_000.0 - 10_000.0
+        assert alloc.current_equity == pytest.approx(500_000.0)
         assert len(alloc.trades) == 1
 
     def test_sell_increases_equity(self, portfolio: MultiStrategyPortfolio) -> None:
@@ -146,8 +148,7 @@ class TestRecordTrade:
         cost = _cost(50.0)
         trade = _trade(side=Side.BUY, quantity=10, price=100.0, cost=cost)
         portfolio.record_trade("alpha", trade)
-        # 1M - (10*100 + 50) = 999_950 - 1000 = 998_950
-        assert portfolio.get_allocation("alpha").current_equity == pytest.approx(998_950.0)
+        assert portfolio.get_allocation("alpha").current_equity == pytest.approx(999_950.0)
 
     def test_record_trade_unknown_strategy_raises(
         self, portfolio: MultiStrategyPortfolio
@@ -170,6 +171,18 @@ class TestPnL:
         portfolio.record_trade("alpha", _trade(side=Side.SELL, quantity=100, price=110.0))
         assert portfolio.get_strategy_pnl("alpha") == pytest.approx(1_000.0)
 
+    def test_mark_to_market_updates_strategy_pnl(
+        self, portfolio: MultiStrategyPortfolio
+    ) -> None:
+        portfolio.add_strategy("alpha", allocation_pct=0.5, max_drawdown=0.2)
+        portfolio.record_trade(
+            "alpha", _trade(side=Side.BUY, quantity=100, price=100.0)
+        )
+
+        portfolio.mark_to_market("alpha", {"RELIANCE": 110.0})
+
+        assert portfolio.get_strategy_pnl("alpha") == pytest.approx(1_000.0)
+
 
 # ── Portfolio summary tests ─────────────────────────────────────────────────
 
@@ -187,6 +200,21 @@ class TestPortfolioSummary:
         assert isinstance(strategies, dict)
         assert "alpha" in strategies
         assert "beta" in strategies
+
+    def test_summary_includes_nav_components(
+        self, portfolio: MultiStrategyPortfolio
+    ) -> None:
+        portfolio.add_strategy("alpha", allocation_pct=1.0, max_drawdown=0.1)
+        portfolio.record_trade(
+            "alpha", _trade(side=Side.BUY, quantity=100, price=100.0)
+        )
+        portfolio.mark_to_market("alpha", {"RELIANCE": 105.0})
+
+        strategy = portfolio.get_portfolio_summary()["strategies"]["alpha"]
+        assert strategy["cash"] == pytest.approx(990_000.0)
+        assert strategy["position_value"] == pytest.approx(10_500.0)
+        assert strategy["realized_pnl"] == pytest.approx(0.0)
+        assert strategy["unrealized_pnl"] == pytest.approx(500.0)
 
 
 # ── Rebalance tests ─────────────────────────────────────────────────────────
@@ -228,15 +256,13 @@ class TestDrawdown:
 
     def test_drawdown_breached(self, portfolio: MultiStrategyPortfolio) -> None:
         portfolio.add_strategy("alpha", allocation_pct=1.0, max_drawdown=0.05)
-        # Buy a lot to reduce equity significantly: 1M - 100k = 900k
-        trade = _trade(side=Side.BUY, quantity=1000, price=100.0)
+        trade = _trade(side=Side.BUY, quantity=10_000, price=100.0)
         portfolio.record_trade("alpha", trade)
-        # drawdown = (1M - 900k) / 1M = 10% > 5%
+        portfolio.mark_to_market("alpha", {"RELIANCE": 90.0})
         assert portfolio.check_strategy_drawdown("alpha") is True
 
     def test_drawdown_not_breached(self, portfolio: MultiStrategyPortfolio) -> None:
         portfolio.add_strategy("alpha", allocation_pct=1.0, max_drawdown=0.2)
-        # Small buy: 1M - 1k = 999k → 0.1% drawdown
         trade = _trade(side=Side.BUY, quantity=10, price=100.0)
         portfolio.record_trade("alpha", trade)
         assert portfolio.check_strategy_drawdown("alpha") is False

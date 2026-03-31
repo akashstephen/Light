@@ -5,11 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from light.core.errors import LightError
+from light.core.accounting import PortfolioLedger
+from light.core.errors import AccountingError, LightError
 
 
 class PortfolioError(LightError):
     """Error in portfolio management."""
+
 
 if TYPE_CHECKING:
     from light.core.types import TradeRecord
@@ -22,6 +24,7 @@ class StrategyAllocation:
     strategy_id: str
     allocation_pct: float
     max_drawdown: float
+    capital_base: float
     current_equity: float
     peak_equity: float
     trades: list[TradeRecord] = field(default_factory=list)
@@ -31,7 +34,7 @@ class MultiStrategyPortfolio:
     """Manages multiple strategies running in parallel.
 
     Each strategy receives a fraction of total capital and is tracked
-    independently for PnL, drawdown, and trade history.
+    independently via its own mark-to-market ledger.
     """
 
     def __init__(self, total_capital: float) -> None:
@@ -39,6 +42,7 @@ class MultiStrategyPortfolio:
             raise PortfolioError("total_capital must be positive")
         self._total_capital = total_capital
         self._strategies: dict[str, StrategyAllocation] = {}
+        self._ledgers: dict[str, PortfolioLedger] = {}
 
     @property
     def total_capital(self) -> float:
@@ -52,13 +56,7 @@ class MultiStrategyPortfolio:
         allocation_pct: float,
         max_drawdown: float,
     ) -> None:
-        """Register a strategy with a capital allocation percentage.
-
-        Args:
-            strategy_id: Unique identifier for the strategy.
-            allocation_pct: Fraction of total capital (0, 1].
-            max_drawdown: Maximum allowed drawdown as a fraction (0, 1].
-        """
+        """Register a strategy with a capital allocation percentage."""
         if strategy_id in self._strategies:
             raise PortfolioError(f"Strategy '{strategy_id}' already exists")
         if not 0 < allocation_pct <= 1.0:
@@ -74,10 +72,12 @@ class MultiStrategyPortfolio:
             )
 
         initial_equity = self._total_capital * allocation_pct
+        self._ledgers[strategy_id] = PortfolioLedger(initial_equity)
         self._strategies[strategy_id] = StrategyAllocation(
             strategy_id=strategy_id,
             allocation_pct=allocation_pct,
             max_drawdown=max_drawdown,
+            capital_base=initial_equity,
             current_equity=initial_equity,
             peak_equity=initial_equity,
         )
@@ -89,29 +89,40 @@ class MultiStrategyPortfolio:
     # ── Trade recording ──────────────────────────────────────────────────
 
     def record_trade(self, strategy_id: str, trade: TradeRecord) -> None:
-        """Record a trade and update the strategy's equity."""
-        from light.core.types import Side
-
+        """Record a trade and update the strategy's sleeve NAV."""
         alloc = self._get_strategy(strategy_id)
         alloc.trades.append(trade)
 
-        gross = trade.quantity * trade.price
-        cost = trade.cost.total
-        if trade.side == Side.BUY:
-            alloc.current_equity -= gross + cost
-        else:
-            alloc.current_equity += gross - cost
+        try:
+            self._get_ledger(strategy_id).apply_fill(
+                trade.symbol,
+                trade.side,
+                trade.quantity,
+                trade.price,
+                strategy_id=trade.strategy_id or strategy_id,
+                cost=trade.cost.total,
+            )
+        except AccountingError as exc:
+            raise PortfolioError(str(exc)) from exc
 
-        if alloc.current_equity > alloc.peak_equity:
-            alloc.peak_equity = alloc.current_equity
+        self._sync_allocation_state(strategy_id)
+
+    def mark_to_market(
+        self, strategy_id: str, prices: dict[str, float]
+    ) -> None:
+        """Mark a strategy sleeve to market using supplied prices."""
+        try:
+            self._get_ledger(strategy_id).mark_prices(prices)
+        except AccountingError as exc:
+            raise PortfolioError(str(exc)) from exc
+        self._sync_allocation_state(strategy_id)
 
     # ── PnL & analytics ──────────────────────────────────────────────────
 
     def get_strategy_pnl(self, strategy_id: str) -> float:
         """Net PnL for a strategy (current equity minus initial equity)."""
         alloc = self._get_strategy(strategy_id)
-        initial = self._total_capital * alloc.allocation_pct
-        return alloc.current_equity - initial
+        return alloc.current_equity - alloc.capital_base
 
     def get_portfolio_summary(self) -> dict[str, object]:
         """Portfolio-wide summary with per-strategy breakdown."""
@@ -119,11 +130,16 @@ class MultiStrategyPortfolio:
         total_equity = 0.0
 
         for sid, alloc in self._strategies.items():
-            initial = self._total_capital * alloc.allocation_pct
-            pnl = alloc.current_equity - initial
+            ledger = self._get_ledger(sid)
+            pnl = alloc.current_equity - alloc.capital_base
             breakdown[sid] = {
                 "allocation_pct": alloc.allocation_pct,
+                "capital_base": alloc.capital_base,
                 "current_equity": alloc.current_equity,
+                "cash": ledger.cash,
+                "position_value": ledger.position_value,
+                "realized_pnl": ledger.realized_pnl,
+                "unrealized_pnl": ledger.unrealized_pnl,
                 "pnl": pnl,
                 "num_trades": len(alloc.trades),
                 "drawdown_breached": self.check_strategy_drawdown(sid),
@@ -143,7 +159,9 @@ class MultiStrategyPortfolio:
     def rebalance_allocations(self, new_allocations: dict[str, float]) -> None:
         """Update allocation percentages. Must sum to <= 1.0.
 
-        All keys must refer to existing strategies.
+        Flat strategies with no trade history are reseeded to the new allocation
+        cash. Strategies that already have trade history keep their existing NAV;
+        only the target allocation metadata changes.
         """
         total = sum(new_allocations.values())
         if total > 1.0 + 1e-9:
@@ -162,9 +180,14 @@ class MultiStrategyPortfolio:
         for sid, pct in new_allocations.items():
             alloc = self._strategies[sid]
             alloc.allocation_pct = pct
-            new_equity = self._total_capital * pct
-            alloc.current_equity = new_equity
-            alloc.peak_equity = new_equity
+            if not alloc.trades:
+                initial_equity = self._total_capital * pct
+                self._ledgers[sid] = PortfolioLedger(initial_equity)
+                alloc.capital_base = initial_equity
+                alloc.current_equity = initial_equity
+                alloc.peak_equity = initial_equity
+            else:
+                self._sync_allocation_state(sid)
 
     # ── Drawdown ─────────────────────────────────────────────────────────
 
@@ -173,13 +196,32 @@ class MultiStrategyPortfolio:
         alloc = self._get_strategy(strategy_id)
         if alloc.peak_equity <= 0:
             return False
-        drawdown = (alloc.peak_equity - alloc.current_equity) / alloc.peak_equity
+        drawdown = (
+            alloc.peak_equity - alloc.current_equity
+        ) / alloc.peak_equity
         return drawdown > alloc.max_drawdown
 
     # ── Internals ────────────────────────────────────────────────────────
+
+    def _sync_allocation_state(self, strategy_id: str) -> None:
+        alloc = self._get_strategy(strategy_id)
+        current_equity = self._get_ledger(strategy_id).total_equity
+        alloc.current_equity = current_equity
+        if current_equity > alloc.peak_equity:
+            alloc.peak_equity = current_equity
 
     def _get_strategy(self, strategy_id: str) -> StrategyAllocation:
         try:
             return self._strategies[strategy_id]
         except KeyError:
-            raise PortfolioError(f"Strategy '{strategy_id}' not found") from None
+            raise PortfolioError(
+                f"Strategy '{strategy_id}' not found"
+            ) from None
+
+    def _get_ledger(self, strategy_id: str) -> PortfolioLedger:
+        try:
+            return self._ledgers[strategy_id]
+        except KeyError:
+            raise PortfolioError(
+                f"Strategy '{strategy_id}' not found"
+            ) from None

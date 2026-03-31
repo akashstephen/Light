@@ -31,6 +31,8 @@ class FakeBroker:
         self.placed_orders: list[BrokerOrder] = []
         self._positions: list[BrokerPosition] = []
         self.should_fail: bool = False
+        self.available_quantity: int | None = None
+        self.reject_reason: str | None = None
 
     def connect(self, credentials: dict[str, str]) -> bool:
         return True
@@ -40,8 +42,29 @@ class FakeBroker:
             msg = "Broker unavailable"
             raise RuntimeError(msg)
         order.broker_order_id = f"BRK-{order.order_id[:8]}"
-        order.status = OrderStatus.FILLED
-        order.filled_quantity = order.quantity
+        if self.reject_reason is not None:
+            order.status = OrderStatus.REJECTED
+            order.metadata["rejection_reason"] = self.reject_reason
+            self.placed_orders.append(order)
+            return order
+
+        filled_quantity = (
+            order.quantity
+            if self.available_quantity is None
+            else min(order.quantity, self.available_quantity)
+        )
+        if filled_quantity == 0:
+            order.status = OrderStatus.REJECTED
+            order.metadata["rejection_reason"] = "No liquidity"
+            self.placed_orders.append(order)
+            return order
+
+        order.status = (
+            OrderStatus.FILLED
+            if filled_quantity == order.quantity
+            else OrderStatus.PARTIALLY_FILLED
+        )
+        order.filled_quantity = filled_quantity
         order.avg_fill_price = order.limit_price or self.fill_price
         self.placed_orders.append(order)
         return order
@@ -101,6 +124,7 @@ class FakePositionTracker:
         quantity: int,
         price: float,
         strategy_id: str = "",
+        cost: float = 0.0,
     ) -> Position:
         pos = Position(
             symbol=symbol,
@@ -560,17 +584,20 @@ class TestEdgeCases:
         assert len(reports) == 1
         assert reports[0].accepted is True
 
-    def test_cost_engine_failure_still_fills(self) -> None:
-        """A cost computation failure should not prevent the fill."""
+    def test_cost_engine_failure_rejects_and_skips_position_update(self) -> None:
+        """A cost computation failure should reject the order and skip tracking."""
         costs = FakeCostEngine()
         costs.should_fail = True
-        engine, *_ = _build_engine(costs=costs)
+        engine, _, _, tracker, order_mgr, *_ = _build_engine(costs=costs)
 
         reports = engine.process_signals([_make_order()], _make_portfolio())
 
-        assert reports[0].accepted is True
-        assert reports[0].fill_price == 2500.0
+        assert reports[0].accepted is False
+        assert "Cost computation failed" in reports[0].rejection_reason
         assert reports[0].cost is None
+        assert tracker.get_position("RELIANCE") is None
+        rejected = order_mgr.get_orders_by_status(OrderStatus.REJECTED)
+        assert len(rejected) == 1
 
     def test_sell_order_fills(self) -> None:
         engine, _, _, tracker, *_ = _build_engine()
@@ -588,3 +615,32 @@ class TestEdgeCases:
         reports = engine.process_signals([order], _make_portfolio())
 
         assert reports[0].fill_price == 2600.0
+
+    def test_partial_fill_updates_position_with_filled_quantity(self) -> None:
+        broker = FakeBroker(fill_price=2600.0)
+        broker.available_quantity = 4
+        engine, _, _, tracker, *_ = _build_engine(broker=broker)
+        order = _make_order(limit_price=None)
+
+        reports = engine.process_signals([order], _make_portfolio())
+
+        assert reports[0].accepted is True
+        assert reports[0].fill_price == 2600.0
+        assert reports[0].fill_quantity == 4
+        pos = tracker.get_position("RELIANCE")
+        assert pos is not None
+        assert pos.quantity == 4
+
+    def test_broker_rejection_returns_rejected_report(self) -> None:
+        broker = FakeBroker()
+        broker.reject_reason = "Paper liquidity unavailable"
+        engine, _, _, tracker, order_mgr, _, alerts = _build_engine(broker=broker)
+
+        reports = engine.process_signals([_make_order()], _make_portfolio())
+
+        assert reports[0].accepted is False
+        assert "Paper liquidity unavailable" in reports[0].rejection_reason
+        assert tracker.get_position("RELIANCE") is None
+        rejected = order_mgr.get_orders_by_status(OrderStatus.REJECTED)
+        assert len(rejected) == 1
+        assert len(alerts.rejection_alerts) == 1

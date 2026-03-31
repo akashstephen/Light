@@ -82,6 +82,7 @@ See [Getting Started](docs/getting-started.md) for a full tutorial including you
 | [Backtest & Research](docs/modules/backtest-research.md) | Backtest engine, walk-forward |
 | [Execution](docs/modules/execution.md) | Orders, positions, broker adapters |
 | [Portfolio & Safety](docs/modules/portfolio-safety-observability.md) | Multi-strategy, risk, observability |
+| [Remediation Roadmap](docs/remediation-roadmap.md) | Ranked plan to close data, validation, execution, accounting, and consistency gaps |
 | [Configuration](docs/configuration.md) | All TOML parameters |
 | [Testing Guide](docs/testing.md) | Running and writing tests |
 | [Development Guide](docs/development.md) | Code conventions, workflow |

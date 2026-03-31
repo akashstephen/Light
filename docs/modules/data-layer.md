@@ -10,6 +10,32 @@
 
 ---
 
+## Data Bootstrap Topology
+
+The data layer is intentionally split into separate bootstrap artifacts so symbol
+identity, raw downloads, cleaned OHLCV data, and point-in-time universe state can
+be regenerated or audited independently.
+
+```mermaid
+flowchart LR
+    ICICI["ICICI Direct<br/>SecurityMaster.zip"] --> Importer["light.data.icici_security_master"]
+    Existing["Existing<br/>symbol_master.json"] --> Importer
+    Importer --> Master["config/instruments/<br/>symbol_master.json"]
+
+    NSE["NSE bhavcopy ZIPs"] --> Downloader["BhavcopyDownloader"]
+    Downloader --> Bootstrap["light.data.bootstrap_ohlcv<br/>/ DataIngester"]
+    Bootstrap --> Raw["data/raw/<br/>YYYY-MM-DD.csv"]
+    Bootstrap --> OHLCV["data/clean/ohlcv/equity/<br/>YYYY.parquet"]
+
+    Universe["data/clean/universes/<br/>point-in-time parquet"] --> UniverseMgr["UniverseManager"]
+
+    Master --> Consumers["Backtest, research,<br/>and execution modules"]
+    OHLCV --> Consumers
+    UniverseMgr --> Consumers
+```
+
+---
+
 ## DataStore
 
 **Module:** `light.data.store`

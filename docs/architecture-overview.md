@@ -12,69 +12,71 @@ Light is a quantitative research and deployment platform for Indian equity marke
 
 ## System Layers
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│  Layer 6: Observability                                     │
-│  MetricsCollector · StructuredLogger · HealthChecker        │
-├─────────────────────────────────────────────────────────────┤
-│  Layer 5: Portfolio Management                              │
-│  MultiStrategyPortfolio · HealthScorer · ExposureMonitor    │
-│  VolatilityTargeter                                         │
-├─────────────────────────────────────────────────────────────┤
-│  Layer 4: Dashboards                                        │
-│  ResearchDashboard · ExecutionDashboard                     │
-├─────────────────────────────────────────────────────────────┤
-│  Layer 3: Execution                                         │
-│  ExecutionEngine · OrderManager · PositionTracker           │
-│  RiskGateway · PaperBroker · BreezeAdapter · LiveOps        │
-├─────────────────────────────────────────────────────────────┤
-│  Layer 2: Research Engine                                   │
-│  BacktestEngine · WalkForward · HypothesisRegistry          │
-│  StrategyRegistry · FeatureStore · PostmortemRegistry       │
-├─────────────────────────────────────────────────────────────┤
-│  Layer 1: Data Foundation                                   │
-│  DataStore · DataIngester · SymbolMaster · UniverseManager  │
-│  CostEngine                                                 │
-├─────────────────────────────────────────────────────────────┤
-│  Layer 0: Core                                              │
-│  Types · Protocols · Config · Errors · Constants            │
-└─────────────────────────────────────────────────────────────┘
+The platform is layered so data bootstrap, research, execution, and monitoring can
+evolve independently while still sharing a common type/protocol foundation.
+
+```mermaid
+flowchart TB
+    Core["Layer 0 · Core<br/>Types · Protocols · Config · Errors · Constants"]
+    Data["Layer 1 · Data Foundation<br/>DataStore · DataIngester · SymbolMaster · UniverseManager · CostEngine"]
+    Research["Layer 2 · Research Engine<br/>BacktestEngine · WalkForward · HypothesisRegistry · StrategyRegistry · FeatureStore · PostmortemRegistry"]
+    Execution["Layer 3 · Execution<br/>ExecutionEngine · OrderManager · PositionTracker · RiskGateway · PaperBroker · BreezeAdapter · LiveOps"]
+    Dashboards["Layer 4 · Dashboards<br/>ResearchDashboard · ExecutionDashboard"]
+    Portfolio["Layer 5 · Portfolio Management<br/>MultiStrategyPortfolio · HealthScorer · ExposureMonitor · VolatilityTargeter"]
+    Observability["Layer 6 · Observability<br/>MetricsCollector · StructuredLogger · HealthChecker"]
+
+    Core --> Data --> Research --> Execution --> Portfolio
+    Research --> Dashboards
+    Execution --> Dashboards
+    Portfolio --> Dashboards
+    Execution -. metrics and logs .-> Observability
+    Portfolio -. health and risk events .-> Observability
+    Dashboards -. runtime telemetry .-> Observability
 ```
 
 ## Data Flow
 
 ### Backtest Mode
 
-```
-NSE Bhavcopy → DataIngester → Parquet files → DataStore
-                                                  ↓
-Strategy.on_data() ← BacktestEngine (daily loop)
-      ↓ signals
-CostEngine → Portfolio Accounting → Metrics
+```mermaid
+flowchart LR
+    Bhavcopy["NSE bhavcopy bootstrap"] --> Ingester["DataIngester"]
+    Ingester --> Parquet["Parquet files"]
+    Parquet --> Store["DataStore"]
+    Store --> Engine["BacktestEngine"]
+    Engine -->|history + portfolio snapshot| Strategy["Strategy.on_data()"]
+    Strategy -->|signals| Engine
+    Engine --> Cost["CostEngine"]
+    Cost --> Engine
+    Engine --> Metrics["Portfolio accounting + metrics"]
 ```
 
 ### Paper Trading Mode
 
-```
-DataStore (historical) → Strategy.on_data()
-      ↓ signals
-RiskGateway → OrderManager → PaperBroker (simulated fills)
-      ↓                           ↓
-PositionTracker ← ───────────────┘
-      ↓
-AlertDispatcher → Telegram
+```mermaid
+flowchart LR
+    Replay["DataStore / replay feed"] --> Strategy["Strategy.on_data()"]
+    Strategy -->|signals| Risk["RiskGateway"]
+    Risk --> Order["OrderManager"]
+    Order --> Broker["PaperBroker"]
+    Broker --> Position["PositionTracker"]
+    Position --> Alerts["AlertDispatcher / Telegram"]
 ```
 
 ### Live Trading Mode
 
-```
-Breeze WebSocket → Strategy.on_data()
-      ↓ signals
-RiskGateway → KillSwitch check → OrderManager → BreezeAdapter
-      ↓                                              ↓
-PositionTracker ← ──────── Reconciliation ──────────┘
-      ↓
-ExposureMonitor → AlertDispatcher → Telegram
+```mermaid
+flowchart LR
+    Breeze["Breeze WebSocket / broker state"] --> Strategy["Strategy.on_data()"]
+    Strategy -->|signals| Risk["RiskGateway"]
+    Risk --> Kill["Kill-switch / safety checks"]
+    Kill --> Order["OrderManager"]
+    Order --> Adapter["BreezeAdapter"]
+    Adapter --> Recon["Reconciliation"]
+    Adapter --> Position["PositionTracker"]
+    Recon --> Position
+    Position --> Exposure["ExposureMonitor"]
+    Exposure --> Alerts["AlertDispatcher / Telegram"]
 ```
 
 ## Key Modules (33 Total)

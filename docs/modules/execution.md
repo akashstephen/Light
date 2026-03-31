@@ -5,6 +5,47 @@
 
 ---
 
+## Execution Flow at a Glance
+
+The execution layer preserves the same signal contract across paper and live
+trading. Only the broker implementation changes; the orchestration order and
+state transitions remain the same.
+
+```mermaid
+sequenceDiagram
+    participant S as Strategy / Signal Source
+    participant E as ExecutionEngine
+    participant R as RiskGateway
+    participant O as OrderManager
+    participant B as PaperBroker / BreezeAdapter
+    participant P as PositionTracker
+    participant A as AlertDispatcher
+
+    S->>E: Order signal
+    E->>R: check_order(signal, portfolio)
+    alt Rejected by risk
+        R-->>E: reject + reasons
+        E->>A: rejection alert
+        E-->>S: rejected ExecutionReport
+    else Accepted
+        E->>O: submit_order(CREATED)
+        E->>O: update_status(SUBMITTED)
+        E->>B: place_order(cloned BrokerOrder)
+        B-->>E: broker response
+        E->>O: sync status to PLACED/FILLED/REJECTED
+        alt Filled
+            E->>P: apply_fill(...)
+            E->>A: trade-executed alert
+            E-->>S: accepted ExecutionReport
+        else Broker rejected
+            E->>A: broker rejection alert
+            E-->>S: rejected ExecutionReport
+        end
+    end
+```
+
+---
+
 ## Table of Contents
 
 - [ExecutionEngine](#executionengine) — `light.execution.engine`

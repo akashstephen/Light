@@ -91,6 +91,31 @@ class SimpleMomentum:
 
 ### 2. Prepare Data
 
+Bootstrap the symbol registry first:
+
+```bash
+uv run python -m light.data.icici_security_master \
+  --master-file config/instruments/symbol_master.json
+```
+
+This downloads ICICI Direct's daily `SecurityMaster.zip` and generates a
+minimal `config/instruments/symbol_master.json` by mapping `ExchangeCode` to
+Light's NSE symbol, `ISINCode` to ISIN, and `CompanyName` to the display name.
+If the file already exists, reruns preserve richer manual metadata such as
+`sector`, `previous_symbols`, and unmatched historical entries.
+
+Then bootstrap historical bhavcopies:
+
+```bash
+uv run python -m light.data.bootstrap_ohlcv \
+  --start 2024-01-01 \
+  --end 2024-12-31 \
+  --data-dir data
+```
+
+The bootstrap command exits non-zero if any trading day fails to ingest or if the
+post-ingestion QC checks fail, so it is safe to wire into automation.
+
 Place Parquet files in the expected directory structure:
 
 ```
@@ -100,7 +125,7 @@ data/clean/ohlcv/equity/2025.parquet
 
 Each Parquet file should have columns: `symbol`, `date`, `open`, `high`, `low`, `close`, `volume`, `adjusted_close`.
 
-You can use the DataIngester to download NSE bhavcopies:
+You can also call the `DataIngester` API directly to download NSE bhavcopies:
 
 ```python
 from light.data.ingester import DataIngester

@@ -9,12 +9,22 @@ from light.research.strategy_registry import (
     VALID_TRANSITIONS as STRATEGY_VALID_TRANSITIONS,
 )
 from light.research.strategy_registry import StrategyRegistry
+from light.research.trial_ledger import (
+    GENOME_SEARCH_PROMOTION_BLOCK_REASON,
+    ExperimentTrialLedger,
+    PromotionStage,
+    TrialSource,
+)
 
 __all__ = [
+    "GENOME_SEARCH_PROMOTION_BLOCK_REASON",
     "STRATEGY_VALID_TRANSITIONS",
     "VALID_TRANSITIONS",
+    "ExperimentTrialLedger",
     "FeatureStore",
     "HypothesisRegistry",
     "PostmortemRegistry",
+    "PromotionStage",
     "StrategyRegistry",
+    "TrialSource",
 ]

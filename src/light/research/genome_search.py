@@ -17,6 +17,12 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
+from light.research.trial_ledger import (
+    GENOME_SEARCH_PROMOTION_BLOCK_REASON,
+    ExperimentTrialLedger,
+    TrialSource,
+)
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
@@ -619,12 +625,15 @@ class AlphaGenomeSearch:
         self,
         config: GenomeSearchConfig | None = None,
         seed: int | None = None,
+        trial_ledger: ExperimentTrialLedger | None = None,
     ) -> None:
         self.config = config or GenomeSearchConfig()
         self.rng = random.Random(seed)
         self.population: list[StrategyGenome] = []
         self.generation_history: list[GenerationStats] = []
         self._current_generation = 0
+        self.trial_ledger = trial_ledger
+        self._latest_trial_ids: dict[str, str] = {}
 
     # ── Initialisation ───────────────────────────────────────────────────
 
@@ -683,6 +692,7 @@ class AlphaGenomeSearch:
                 if evaluation.oos_trades >= self.config.min_oos_trades
                 else 0.0
             )
+            self._record_trial(genome, evaluation=evaluation, applied_fitness=fit)
             evaluated.append(
                 StrategyGenome(
                     genome_id=genome.genome_id,
@@ -801,7 +811,7 @@ class AlphaGenomeSearch:
         top_n = min(10, len(ranked))
 
         return {
-            "top_genomes": [g.to_dict() for g in ranked[:top_n]],
+            "top_genomes": [self._export_genome(g) for g in ranked[:top_n]],
             "generation_history": [
                 {
                     "generation": s.generation,
@@ -844,3 +854,42 @@ class AlphaGenomeSearch:
         if not self.population:
             return None
         return max(self.population, key=lambda g: g.fitness)
+
+    def _record_trial(
+        self,
+        genome: StrategyGenome,
+        *,
+        evaluation: FitnessEvaluation,
+        applied_fitness: float,
+    ) -> None:
+        if self.trial_ledger is None:
+            return
+
+        trial_id = self.trial_ledger.record_trial(
+            candidate_id=genome.genome_id,
+            candidate_source=TrialSource.GENOME_SEARCH,
+            metrics={
+                "generation": genome.generation,
+                "raw_fitness": evaluation.fitness,
+                "fitness_after_trade_floor": applied_fitness,
+                "oos_trades": evaluation.oos_trades,
+            },
+            gate_report={
+                "all_passed": False,
+                "quarantined": True,
+                "min_oos_trades_gate": evaluation.oos_trades
+                >= self.config.min_oos_trades,
+                "fitness_retained": applied_fitness > 0.0,
+                "failure_reasons": [GENOME_SEARCH_PROMOTION_BLOCK_REASON],
+                "promotion_block_reason": GENOME_SEARCH_PROMOTION_BLOCK_REASON,
+            },
+            metadata={"genome": genome.to_dict()},
+        )
+        self._latest_trial_ids[genome.genome_id] = trial_id
+
+    def _export_genome(self, genome: StrategyGenome) -> dict[str, Any]:
+        payload = genome.to_dict()
+        payload["promotion_state"] = "quarantined"
+        payload["promotion_block_reason"] = GENOME_SEARCH_PROMOTION_BLOCK_REASON
+        payload["latest_trial_id"] = self._latest_trial_ids.get(genome.genome_id)
+        return payload

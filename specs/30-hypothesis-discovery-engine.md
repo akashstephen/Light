@@ -7,7 +7,7 @@
 | **Priority** | P1 Critical |
 | **Effort** | 4-6 weeks |
 | **Architecture Refs** | Section 5 — Hypothesis Discovery Engine, Section 6 — Research Harness |
-| **Status** | `[ ]` Not Started |
+| **Status** | `[~] Hardened` |
 
 ## Purpose
 
@@ -38,6 +38,7 @@ Produce candidate hypotheses autonomously — not just test manually supplied on
 - Hypothesis DAG tracking (parent-child lineage)
 - Autonomous research loop (dequeue → backtest → gate evaluation → keep/discard)
 - Versioning and reproducibility (ExperimentFingerprint, git tags per hypothesis)
+- Durable trial ledger for trial counts, gate reports, and promotion evidence
 
 ### Out of Scope (Deferred)
 - LLM hypothesis agent (build last — other 6 generators are higher priority)
@@ -155,7 +156,8 @@ walk_forward_gate: result.passes_walk_forward and result.effective_oos_windows >
 3. Evaluate against immutable gates, including walk-forward evidence and DSR
 4. If all gates pass: mark passed, generate 3 mutation children, enqueue
 5. If any gate fails: mark failed, run postmortem extractor, archive
-6. Log ExperimentFingerprint for reproducibility
+6. Persist trial counts, gate report, and ExperimentFingerprint for reproducibility
+7. Require durable promotion evidence before moving to paper/live
 ```
 
 ## Acceptance Criteria
@@ -167,6 +169,8 @@ walk_forward_gate: result.passes_walk_forward and result.effective_oos_windows >
 - [ ] Priority ranker correctly orders exploitation vs exploration
 - [ ] Deduplication rejects signals with >0.85 similarity
 - [ ] Autonomous research loop: dequeue → backtest → gate → keep/discard works end-to-end
+- [x] Trial counts and gate reports are durably persisted for discovery candidates
+- [x] Promotion to paper/live requires durable evidence linked to a passing trial
 - [ ] Hypothesis DAG tracks parent-child lineage correctly
 - [ ] Lifecycle state machine enforces valid transitions only
 - [ ] 20+ auto-generated hypotheses in first run (6-month milestone)

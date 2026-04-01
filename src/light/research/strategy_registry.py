@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from light.core.types import StrategyLifecycle
+from light.research.trial_ledger import ExperimentTrialLedger, PromotionStage
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -35,6 +36,7 @@ class StrategyRegistry:
         self.registry_dir = _Path(registry_dir)
         self.strategies_dir = self.registry_dir / "strategies"
         self.strategies_dir.mkdir(parents=True, exist_ok=True)
+        self.trial_ledger = ExperimentTrialLedger(self.registry_dir)
 
     def create_strategy(
         self,
@@ -74,6 +76,7 @@ class StrategyRegistry:
             "strategy_class": strategy_class,
             "config": config,
             "capital_allocation": capital_allocation,
+            "promotion_evidence": {"paper": None, "live": None},
             "deployment_date": None,
             "created_at": now,
             "updated_at": now,
@@ -108,7 +111,11 @@ class StrategyRegistry:
         return results
 
     def transition_lifecycle(
-        self, strategy_id: str, new_stage: StrategyLifecycle
+        self,
+        strategy_id: str,
+        new_stage: StrategyLifecycle,
+        *,
+        promotion_evidence_id: str | None = None,
     ) -> dict[str, Any]:
         """Move strategy to new lifecycle stage.  Validates transition.
 
@@ -124,6 +131,21 @@ class StrategyRegistry:
             raise ValueError(
                 f"Cannot transition from {current.value} to {new_stage.value}"
             )
+
+        if new_stage == StrategyLifecycle.PAPER:
+            promotion_evidence_id = self._validate_promotion(
+                data,
+                stage=PromotionStage.PAPER,
+                promotion_evidence_id=promotion_evidence_id,
+            )
+            data["promotion_evidence"]["paper"] = promotion_evidence_id
+        elif new_stage == StrategyLifecycle.LIVE:
+            promotion_evidence_id = self._validate_promotion(
+                data,
+                stage=PromotionStage.LIVE,
+                promotion_evidence_id=promotion_evidence_id,
+            )
+            data["promotion_evidence"]["live"] = promotion_evidence_id
 
         data["lifecycle"] = new_stage.value
         now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -153,6 +175,32 @@ class StrategyRegistry:
     ) -> bool:
         """Check if a lifecycle transition is valid."""
         return target in VALID_TRANSITIONS.get(current, [])
+
+    def _validate_promotion(
+        self,
+        data: dict[str, Any],
+        *,
+        stage: PromotionStage,
+        promotion_evidence_id: str | None,
+    ) -> str:
+        stage_key = stage.value
+        promotion_evidence = data.get("promotion_evidence")
+        if not isinstance(promotion_evidence, dict):
+            promotion_evidence = {"paper": None, "live": None}
+            data["promotion_evidence"] = promotion_evidence
+
+        selected_evidence_id = promotion_evidence_id or promotion_evidence.get(stage_key)
+        if not isinstance(selected_evidence_id, str) or not selected_evidence_id:
+            raise ValueError(
+                f"Transition to {stage.value} requires promotion evidence"
+            )
+
+        self.trial_ledger.validate_promotion_evidence(
+            selected_evidence_id,
+            target_stage=stage,
+            hypothesis_id=str(data["hypothesis_id"]),
+        )
+        return selected_evidence_id
 
     def _next_id(self) -> str:
         """Auto-increment: STR-000001, STR-000002, …"""

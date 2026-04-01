@@ -406,6 +406,13 @@ class TestRunCycle:
             evaluate_fn=lambda _h: _passing_metrics()
         )
         assert result["status"] == "keep"
+        trial = engine.trial_ledger.get_trial(result["trial_id"])
+        assert trial["candidate_id"] == dsc_id
+        assert trial["gate_report"]["all_passed"] is True
+        stored = engine.get_hypothesis(dsc_id)
+        assert stored["trial_count"] == 1
+        assert stored["latest_trial_id"] == result["trial_id"]
+        assert stored["latest_passing_trial_id"] == result["trial_id"]
 
     def test_cycle_discard_on_failing(self, tmp_path: Path) -> None:
         engine = HypothesisDiscoveryEngine(registry_dir=tmp_path)
@@ -416,6 +423,9 @@ class TestRunCycle:
             evaluate_fn=lambda _h: _failing_metrics()
         )
         assert result["status"] == "discard"
+        stored = engine.get_hypothesis(dsc_id)
+        assert stored["trial_count"] == 1
+        assert stored["latest_passing_trial_id"] is None
 
     def test_cycle_no_evaluator(self, tmp_path: Path) -> None:
         engine = HypothesisDiscoveryEngine(registry_dir=tmp_path)
@@ -424,6 +434,68 @@ class TestRunCycle:
 
         result = engine.run_cycle(evaluate_fn=None)
         assert result["status"] == "no_evaluator"
+
+    def test_cycle_uses_global_trial_counts_for_recorded_metrics(
+        self, tmp_path: Path
+    ) -> None:
+        engine = HypothesisDiscoveryEngine(registry_dir=tmp_path)
+
+        first = engine.register_hypothesis(_manifest())
+        second = engine.register_hypothesis(_manifest(hypothesis_text="Second"))
+        engine.transition_status(first, DiscoveryStatus.QUEUED)
+        engine.transition_status(second, DiscoveryStatus.QUEUED)
+
+        tight_metrics = BacktestMetricsSummary(
+            sharpe_after_costs=2.0,
+            max_drawdown=0.10,
+            profit_factor=1.8,
+            worst_regime_sharpe=0.6,
+            param_sensitivity_cv=0.10,
+            n_trades=200,
+            passes_walk_forward=True,
+            effective_oos_windows=4,
+            n_strategies_tested=1,
+            n_observations=252,
+        )
+
+        engine.run_cycle(evaluate_fn=lambda _h: tight_metrics)
+        result = engine.run_cycle(evaluate_fn=lambda _h: tight_metrics)
+        trial = engine.trial_ledger.get_trial(result["trial_id"])
+        assert trial["metrics"]["n_strategies_tested"] == 2
+
+    def test_create_promotion_evidence_requires_passing_trial(
+        self, tmp_path: Path
+    ) -> None:
+        engine = HypothesisDiscoveryEngine(registry_dir=tmp_path)
+        dsc_id = engine.register_hypothesis(_manifest())
+        engine.transition_status(dsc_id, DiscoveryStatus.QUEUED)
+        engine.run_cycle(evaluate_fn=lambda _h: _failing_metrics())
+
+        with pytest.raises(ValueError, match="no passing trial evidence"):
+            engine.create_promotion_evidence(
+                dsc_id,
+                hypothesis_id="HYP-000001",
+            )
+
+    def test_create_promotion_evidence_persists_and_transitions(
+        self, tmp_path: Path
+    ) -> None:
+        engine = HypothesisDiscoveryEngine(registry_dir=tmp_path)
+        dsc_id = engine.register_hypothesis(_manifest())
+        engine.transition_status(dsc_id, DiscoveryStatus.QUEUED)
+        engine.run_cycle(evaluate_fn=lambda _h: _passing_metrics())
+
+        evidence_id = engine.create_promotion_evidence(
+            dsc_id,
+            hypothesis_id="HYP-000001",
+        )
+
+        stored = engine.get_hypothesis(dsc_id)
+        assert stored["status"] == DiscoveryStatus.PROMOTED_PAPER.value
+        assert stored["latest_promotion_evidence_id"] == evidence_id
+        evidence = engine.trial_ledger.get_promotion_evidence(evidence_id)
+        assert evidence["target_stage"] == "paper"
+        assert evidence["hypothesis_id"] == "HYP-000001"
 
 
 # ── Research Budget ──────────────────────────────────────────────────────────

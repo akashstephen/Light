@@ -11,6 +11,7 @@ if TYPE_CHECKING:
 
 from light.core.types import StrategyLifecycle
 from light.research.strategy_registry import StrategyRegistry
+from light.research.trial_ledger import PromotionStage, TrialSource
 
 
 def _sample_config(**overrides: Any) -> dict[str, Any]:
@@ -24,6 +25,29 @@ def _sample_config(**overrides: Any) -> dict[str, Any]:
     }
     base.update(overrides)
     return base
+
+
+def _promotion_evidence(
+    registry: StrategyRegistry,
+    *,
+    stage: PromotionStage,
+    hypothesis_id: str = "HYP-000001",
+    candidate_id: str = "DSC-000001",
+    candidate_source: TrialSource = TrialSource.DISCOVERY,
+) -> str:
+    trial_id = registry.trial_ledger.record_trial(
+        candidate_id=candidate_id,
+        candidate_source=candidate_source,
+        metrics={"sharpe_after_costs": 1.8},
+        gate_report={"all_passed": True, "failure_reasons": []},
+    )
+    return registry.trial_ledger.record_promotion_evidence(
+        candidate_id=candidate_id,
+        candidate_source=candidate_source,
+        trial_id=trial_id,
+        target_stage=stage,
+        hypothesis_id=hypothesis_id,
+    )
 
 
 @pytest.fixture()
@@ -72,6 +96,7 @@ class TestGetStrategy:
         assert data["hypothesis_id"] == "HYP-000001"
         assert data["lifecycle"] == "research"
         assert data["author"] == "akash"
+        assert data["promotion_evidence"] == {"paper": None, "live": None}
 
     def test_get_strategy_not_found_raises(self, registry: StrategyRegistry) -> None:
         with pytest.raises(FileNotFoundError, match="STR-999999"):
@@ -107,7 +132,14 @@ class TestListStrategies:
             config=_sample_config(),
         )
         # Transition s1 to PAPER
-        registry.transition_lifecycle(s1, StrategyLifecycle.PAPER)
+        registry.transition_lifecycle(
+            s1,
+            StrategyLifecycle.PAPER,
+            promotion_evidence_id=_promotion_evidence(
+                registry,
+                stage=PromotionStage.PAPER,
+            ),
+        )
 
         research = registry.list_strategies(lifecycle=StrategyLifecycle.RESEARCH)
         paper = registry.list_strategies(lifecycle=StrategyLifecycle.PAPER)
@@ -127,12 +159,27 @@ class TestLifecycleTransitions:
             strategy_class="light.strategies.a.A",
             config=_sample_config(),
         )
+        paper_evidence = _promotion_evidence(
+            registry,
+            stage=PromotionStage.PAPER,
+            hypothesis_id="HYP-000001",
+        )
+        live_evidence = _promotion_evidence(
+            registry,
+            stage=PromotionStage.LIVE,
+            hypothesis_id="HYP-000001",
+        )
         for stage in [
             StrategyLifecycle.PAPER,
             StrategyLifecycle.LIVE,
             StrategyLifecycle.SCALING,
         ]:
-            data = registry.transition_lifecycle(sid, stage)
+            kwargs: dict[str, Any] = {}
+            if stage == StrategyLifecycle.PAPER:
+                kwargs["promotion_evidence_id"] = paper_evidence
+            elif stage == StrategyLifecycle.LIVE:
+                kwargs["promotion_evidence_id"] = live_evidence
+            data = registry.transition_lifecycle(sid, stage, **kwargs)
             assert data["lifecycle"] == stage.value
 
         # Also test live → degrading → retired
@@ -141,13 +188,30 @@ class TestLifecycleTransitions:
             strategy_class="light.strategies.b.B",
             config=_sample_config(),
         )
+        sid2_paper_evidence = _promotion_evidence(
+            registry,
+            stage=PromotionStage.PAPER,
+            hypothesis_id="HYP-000002",
+            candidate_id="DSC-000002",
+        )
+        sid2_live_evidence = _promotion_evidence(
+            registry,
+            stage=PromotionStage.LIVE,
+            hypothesis_id="HYP-000002",
+            candidate_id="DSC-000003",
+        )
         for stage in [
             StrategyLifecycle.PAPER,
             StrategyLifecycle.LIVE,
             StrategyLifecycle.DEGRADING,
             StrategyLifecycle.RETIRED,
         ]:
-            data = registry.transition_lifecycle(sid2, stage)
+            kwargs = {}
+            if stage == StrategyLifecycle.PAPER:
+                kwargs["promotion_evidence_id"] = sid2_paper_evidence
+            elif stage == StrategyLifecycle.LIVE:
+                kwargs["promotion_evidence_id"] = sid2_live_evidence
+            data = registry.transition_lifecycle(sid2, stage, **kwargs)
             assert data["lifecycle"] == stage.value
 
         # Also test degrading → live (recovery)
@@ -156,13 +220,30 @@ class TestLifecycleTransitions:
             strategy_class="light.strategies.c.C",
             config=_sample_config(),
         )
+        sid3_paper_evidence = _promotion_evidence(
+            registry,
+            stage=PromotionStage.PAPER,
+            hypothesis_id="HYP-000003",
+            candidate_id="DSC-000004",
+        )
+        sid3_live_evidence = _promotion_evidence(
+            registry,
+            stage=PromotionStage.LIVE,
+            hypothesis_id="HYP-000003",
+            candidate_id="DSC-000005",
+        )
         for stage in [
             StrategyLifecycle.PAPER,
             StrategyLifecycle.LIVE,
             StrategyLifecycle.DEGRADING,
             StrategyLifecycle.LIVE,  # recovery
         ]:
-            data = registry.transition_lifecycle(sid3, stage)
+            kwargs = {}
+            if stage == StrategyLifecycle.PAPER:
+                kwargs["promotion_evidence_id"] = sid3_paper_evidence
+            elif stage == StrategyLifecycle.LIVE:
+                kwargs["promotion_evidence_id"] = sid3_live_evidence
+            data = registry.transition_lifecycle(sid3, stage, **kwargs)
             assert data["lifecycle"] == stage.value
 
     def test_invalid_transition_raises(self, registry: StrategyRegistry) -> None:
@@ -181,13 +262,29 @@ class TestLifecycleTransitions:
             strategy_class="light.strategies.a.A",
             config=_sample_config(),
         )
+        paper_evidence = _promotion_evidence(
+            registry,
+            stage=PromotionStage.PAPER,
+            hypothesis_id="HYP-000001",
+        )
+        live_evidence = _promotion_evidence(
+            registry,
+            stage=PromotionStage.LIVE,
+            hypothesis_id="HYP-000001",
+            candidate_id="DSC-000002",
+        )
         for stage in [
             StrategyLifecycle.PAPER,
             StrategyLifecycle.LIVE,
             StrategyLifecycle.DEGRADING,
             StrategyLifecycle.RETIRED,
         ]:
-            registry.transition_lifecycle(sid, stage)
+            kwargs = {}
+            if stage == StrategyLifecycle.PAPER:
+                kwargs["promotion_evidence_id"] = paper_evidence
+            elif stage == StrategyLifecycle.LIVE:
+                kwargs["promotion_evidence_id"] = live_evidence
+            registry.transition_lifecycle(sid, stage, **kwargs)
 
         # retired → anything should fail
         with pytest.raises(ValueError, match="Cannot transition"):
@@ -207,9 +304,66 @@ class TestLifecycleTransitions:
         data = registry.get_strategy(sid)
         assert data["deployment_date"] is None
 
-        registry.transition_lifecycle(sid, StrategyLifecycle.PAPER)
-        data = registry.transition_lifecycle(sid, StrategyLifecycle.LIVE)
+        paper_evidence = _promotion_evidence(
+            registry,
+            stage=PromotionStage.PAPER,
+            hypothesis_id="HYP-000001",
+        )
+        live_evidence = _promotion_evidence(
+            registry,
+            stage=PromotionStage.LIVE,
+            hypothesis_id="HYP-000001",
+            candidate_id="DSC-000002",
+        )
+        registry.transition_lifecycle(
+            sid,
+            StrategyLifecycle.PAPER,
+            promotion_evidence_id=paper_evidence,
+        )
+        data = registry.transition_lifecycle(
+            sid,
+            StrategyLifecycle.LIVE,
+            promotion_evidence_id=live_evidence,
+        )
         assert data["deployment_date"] is not None
+
+    def test_transition_to_paper_requires_evidence(
+        self, registry: StrategyRegistry
+    ) -> None:
+        sid = registry.create_strategy(
+            hypothesis_id="HYP-000001",
+            strategy_class="light.strategies.a.A",
+            config=_sample_config(),
+        )
+
+        with pytest.raises(ValueError, match="requires promotion evidence"):
+            registry.transition_lifecycle(sid, StrategyLifecycle.PAPER)
+
+    def test_transition_to_live_requires_live_stage_evidence(
+        self, registry: StrategyRegistry
+    ) -> None:
+        sid = registry.create_strategy(
+            hypothesis_id="HYP-000001",
+            strategy_class="light.strategies.a.A",
+            config=_sample_config(),
+        )
+        paper_evidence = _promotion_evidence(
+            registry,
+            stage=PromotionStage.PAPER,
+            hypothesis_id="HYP-000001",
+        )
+        registry.transition_lifecycle(
+            sid,
+            StrategyLifecycle.PAPER,
+            promotion_evidence_id=paper_evidence,
+        )
+
+        with pytest.raises(ValueError, match="targets paper, not live"):
+            registry.transition_lifecycle(
+                sid,
+                StrategyLifecycle.LIVE,
+                promotion_evidence_id=paper_evidence,
+            )
 
 
 # ── Capital ──────────────────────────────────────────────────────────────

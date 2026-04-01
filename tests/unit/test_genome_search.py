@@ -30,6 +30,11 @@ from light.research.genome_search import (
     random_genome,
     tournament_select,
 )
+from light.research.trial_ledger import (
+    GENOME_SEARCH_PROMOTION_BLOCK_REASON,
+    ExperimentTrialLedger,
+    TrialSource,
+)
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -376,6 +381,43 @@ class TestAlphaGenomeSearch:
     def test_is_converged_initially_false(self) -> None:
         search = AlphaGenomeSearch(seed=42)
         assert search.is_converged() is False
+
+    def test_evolution_records_quarantined_trials_when_ledger_present(
+        self, tmp_path
+    ) -> None:
+        ledger = ExperimentTrialLedger(tmp_path / "registry")
+        config = GenomeSearchConfig(population_size=6, tournament_size=3)
+        search = AlphaGenomeSearch(config=config, seed=42, trial_ledger=ledger)
+        search.initialize_random()
+
+        search.evolve_one_generation(
+            lambda _g: FitnessEvaluation(fitness=1.5, oos_trades=50)
+        )
+
+        trials = ledger.list_trials(candidate_source=TrialSource.GENOME_SEARCH)
+        assert len(trials) == 6
+        assert trials[0]["gate_report"]["quarantined"] is True
+        assert (
+            trials[0]["gate_report"]["promotion_block_reason"]
+            == GENOME_SEARCH_PROMOTION_BLOCK_REASON
+        )
+
+    def test_top_genomes_are_marked_quarantined(self, tmp_path) -> None:
+        ledger = ExperimentTrialLedger(tmp_path / "registry")
+        config = GenomeSearchConfig(population_size=6, tournament_size=3)
+        search = AlphaGenomeSearch(config=config, seed=42, trial_ledger=ledger)
+        search.initialize_random()
+
+        result = search.evolve(
+            lambda _g: FitnessEvaluation(fitness=1.5, oos_trades=50),
+            max_generations=1,
+        )
+
+        assert result["top_genomes"][0]["promotion_state"] == "quarantined"
+        assert (
+            result["top_genomes"][0]["promotion_block_reason"]
+            == GENOME_SEARCH_PROMOTION_BLOCK_REASON
+        )
 
 
 # ── Universe Alleles ─────────────────────────────────────────────────────────

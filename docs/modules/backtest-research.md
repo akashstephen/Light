@@ -418,6 +418,65 @@ pre-registration.
 
 ---
 
+## ExperimentTrialLedger
+
+`light.research.trial_ledger`
+
+### Purpose
+
+Persists every governed research trial and every promotion decision that crosses
+from research into paper/live strategy lifecycle states. This is the durable
+evidence spine for discovery promotion.
+
+### Directory Layout
+
+```
+registry_dir/trial_ledger/
+├── trials/
+│   └── TRL-*.json
+└── promotions/
+    └── PEV-*.json
+```
+
+Trial records include:
+
+- global and per-candidate trial counts
+- serialized metric snapshots
+- gate reports and failure reasons
+- optional experiment fingerprints / metadata
+
+Promotion evidence records include:
+
+- linked trial ID
+- target stage (`paper` or `live`)
+- hypothesis ID
+- copied metric + gate summary
+- eligibility / block reason
+
+### Public Methods
+
+#### `record_trial(...) → str`
+
+Persists one evaluated candidate trial and returns a durable `TRL-*` ID.
+
+#### `record_promotion_evidence(...) → str`
+
+Persists a promotion decision tied to a prior trial and returns a durable
+`PEV-*` ID.
+
+Genome-search evidence is written as **blocked/quarantined** by default so it
+cannot satisfy production promotion validation directly.
+
+#### `validate_promotion_evidence(evidence_id, *, target_stage, hypothesis_id) → dict`
+
+Validates that a durable evidence record:
+
+- targets the requested promotion stage
+- is linked to the same hypothesis ID
+- remains eligible (not blocked or quarantined)
+
+---
+
 ## StrategyRegistry
 
 `light.research.strategy_registry`
@@ -445,7 +504,8 @@ StrategyRegistry(
 ) -> None
 ```
 
-Creates or opens `registry_dir/strategies/`.
+Creates or opens `registry_dir/strategies/` and the shared
+`registry_dir/trial_ledger/` used to validate promotion evidence.
 
 ### Public Methods
 
@@ -471,8 +531,9 @@ Creates a new strategy in `RESEARCH` phase. Returns `"STR-000001"` style IDs.
 | `author`            | Creator name. |
 | `capital_allocation`| Initial capital in INR. |
 
-Auto-generated fields: `lifecycle` (RESEARCH), `deployment_date` (None),
-`created_at`, `updated_at`, `notes`.
+Auto-generated fields: `lifecycle` (RESEARCH), `promotion_evidence`
+(`{"paper": None, "live": None}`), `deployment_date` (None), `created_at`,
+`updated_at`, `notes`.
 
 **Raises** `ValueError` if `hypothesis_id` does not start with `"HYP-"`.
 
@@ -500,13 +561,19 @@ Returns all strategies, optionally filtered by lifecycle stage.
 transition_lifecycle(
     strategy_id: str,
     new_stage: StrategyLifecycle,
+    *,
+    promotion_evidence_id: str | None = None,
 ) -> dict[str, Any]
 ```
 
 Moves strategy to `new_stage` if valid. When transitioning to `LIVE`, sets
 `deployment_date` to the current UTC timestamp.
 
-**Raises** `ValueError` if the transition is not allowed.
+Transitions to `PAPER` and `LIVE` also require a stage-matched durable
+promotion evidence record validated through `ExperimentTrialLedger`.
+
+**Raises** `ValueError` if the transition is not allowed or evidence is
+missing/invalid.
 
 #### `update_capital(strategy_id, new_allocation) → dict`
 

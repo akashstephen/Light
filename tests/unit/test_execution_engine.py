@@ -370,6 +370,7 @@ class TestExecutionReport:
         assert report.fill_price is None
         assert report.fill_quantity is None
         assert report.cost is None
+        assert report.broker_order is None
 
 
 # ── Happy Path Tests ─────────────────────────────────────────────────────────
@@ -387,6 +388,8 @@ class TestHappyPath:
         assert r.fill_price == 2500.0
         assert r.fill_quantity == 10
         assert r.rejection_reason == ""
+        assert r.broker_order is not None
+        assert r.broker_order.status is OrderStatus.FILLED
 
     def test_multiple_orders_all_fill(self) -> None:
         engine, *_ = _build_engine()

@@ -17,6 +17,7 @@ from light.core.types import (
 )
 from light.execution.breeze_adapter import AuditLogger, BreezeAdapter, RateLimiter
 from light.execution.paper_broker import PaperBroker
+from light.observability.audit import AuditEventType, DurableAuditLog
 
 # ── Fake Breeze Client ──────────────────────────────────────────────────────
 
@@ -222,6 +223,23 @@ class TestAuditLogger:
         assert path.exists()
         assert path.stat().st_size > 0
         assert len(audit.entries) == 0
+
+    def test_audit_writes_durable_broker_events(self, tmp_path: Any) -> None:
+        durable = DurableAuditLog(tmp_path / "durable")
+        audit = AuditLogger(
+            log_dir=tmp_path / "audit",
+            durable_audit_log=durable,
+        )
+
+        audit.log_request("place_order", "POST", {"symbol": "RELIANCE"})
+        audit.log_response("place_order", 200, {"Success": {"order_id": "123"}}, 12.5)
+
+        events = durable.read_events()
+        assert [event.event_type for event in events] == [
+            AuditEventType.BROKER_REQUEST_RECORDED,
+            AuditEventType.BROKER_RESPONSE_RECORDED,
+        ]
+        assert events[0].payload["broker"] == "breeze"
 
 
 # ── PaperBroker Tests ───────────────────────────────────────────────────────

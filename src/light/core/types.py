@@ -90,6 +90,7 @@ class ExecutionMode(Enum):
     BACKTEST = "backtest"
     PAPER = "paper"
     LIVE = "live"
+    SHADOW = "shadow"
     DRY_RUN = "dry_run"
 
 

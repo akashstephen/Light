@@ -35,6 +35,8 @@ class AuditDomain(Enum):
     RECONCILIATION = "reconciliation"
     QUOTE = "quote"
     KILL_SWITCH = "kill_switch"
+    BROKER = "broker"
+    SHADOW = "shadow"
 
 
 class AuditEventType(Enum):
@@ -50,6 +52,12 @@ class AuditEventType(Enum):
     QUOTE_UPDATED = "quote_updated"
     KILL_SWITCH_TRIGGERED = "kill_switch_triggered"
     KILL_SWITCH_DEACTIVATED = "kill_switch_deactivated"
+    BROKER_REQUEST_RECORDED = "broker_request_recorded"
+    BROKER_RESPONSE_RECORDED = "broker_response_recorded"
+    PROTECTIVE_ORDER_STATE_RECORDED = "protective_order_state_recorded"
+    SHADOW_ORDER_RECORDED = "shadow_order_recorded"
+    SHADOW_COMPARISON_RECORDED = "shadow_comparison_recorded"
+    FILL_CALIBRATION_RECORDED = "fill_calibration_recorded"
 
 
 @dataclass(frozen=True)

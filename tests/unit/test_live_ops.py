@@ -43,6 +43,7 @@ class FakeBroker:
         self.positions: list[BrokerPosition] = []
         self.fail_place: bool = False
         self.fail_cancel: bool = False
+        self.order_statuses: dict[str, BrokerOrder] = {}
 
     def connect(self, credentials: dict[str, str]) -> bool:
         return True
@@ -50,10 +51,16 @@ class FakeBroker:
     def place_order(self, order: BrokerOrder) -> BrokerOrder:
         if self.fail_place:
             raise BrokerError("Broker down")
+        if order.broker_order_id is None:
+            order.broker_order_id = f"BRK-{len(self.orders_placed) + 1:06d}"
         self.orders_placed.append(order)
-        order.status = OrderStatus.FILLED
-        order.filled_quantity = order.quantity
-        order.avg_fill_price = 100.0
+        if order.order_type in {OrderType.SL, OrderType.SL_M}:
+            order.status = OrderStatus.PLACED
+        else:
+            order.status = OrderStatus.FILLED
+            order.filled_quantity = order.quantity
+            order.avg_fill_price = 100.0
+        self.order_statuses[order.broker_order_id] = order
         return order
 
     def cancel_order(self, broker_order_id: str) -> BrokerOrder:
@@ -63,13 +70,17 @@ class FakeBroker:
         result = BrokerOrder()
         result.broker_order_id = broker_order_id
         result.status = OrderStatus.CANCELLED
+        self.order_statuses[broker_order_id] = result
         return result
 
     def get_positions(self) -> list[BrokerPosition]:
         return self.positions
 
     def get_order_status(self, broker_order_id: str) -> BrokerOrder:
-        return BrokerOrder(broker_order_id=broker_order_id)
+        return self.order_statuses.get(
+            broker_order_id,
+            BrokerOrder(broker_order_id=broker_order_id),
+        )
 
     def get_quote(self, symbol: str, exchange: str) -> dict[str, Any]:
         return {"ltp": 100.0}
@@ -216,6 +227,8 @@ class TestGTTManager:
         assert gtt.symbol == "RELIANCE"
         assert gtt.trigger_price == 2300.0
         assert gtt.sell_quantity == 10
+        assert gtt.broker_order_id is not None
+        assert gtt.status == "ACTIVE"
         assert len(broker.orders_placed) == 1
         placed = broker.orders_placed[0]
         assert placed.side == Side.SELL
@@ -236,7 +249,8 @@ class TestGTTManager:
         gtt = mgr.create_stop_loss("INFY", 1700.0, 20)
         mgr.cancel(gtt.gtt_id)
         assert len(mgr.get_active()) == 0
-        assert gtt.gtt_id in broker.cancelled
+        assert mgr.get(gtt.gtt_id).status == "CANCELLED"
+        assert gtt.broker_order_id in broker.cancelled
 
     def test_cancel_nonexistent_raises(self, tmp_path: Path) -> None:
         broker = FakeBroker()
@@ -262,6 +276,8 @@ class TestGTTManager:
         loaded = mgr2.load_state()
         assert loaded == 2
         assert len(mgr2.get_active()) == 2
+        next_gtt = mgr2.create_stop_loss("INFY", 1700.0, 1)
+        assert next_gtt.gtt_id == "GTT-000003"
 
     def test_broker_failure_propagates(self, tmp_path: Path) -> None:
         broker = FakeBroker()
@@ -274,6 +290,35 @@ class TestGTTManager:
         broker = FakeBroker()
         mgr = GTTManager(broker, state_dir=tmp_path / "gtt")
         assert mgr.load_state() == 0
+
+    def test_cancel_legacy_order_without_broker_id_raises(self, tmp_path: Path) -> None:
+        broker = FakeBroker()
+        state_dir = tmp_path / "gtt"
+        state_dir.mkdir(parents=True)
+        (state_dir / "gtt_state.json").write_text(
+            '[{"gtt_id":"GTT-000001","symbol":"RELIANCE","exchange":"NSE",'
+            '"trigger_price":2300.0,"sell_quantity":10,"status":"ACTIVE"}]'
+        )
+        mgr = GTTManager(broker, state_dir=state_dir)
+        assert mgr.load_state() == 1
+        with pytest.raises(ExecutionError, match="manual broker reconciliation"):
+            mgr.cancel("GTT-000001")
+
+    def test_reconcile_with_broker_refreshes_status(self, tmp_path: Path) -> None:
+        broker = FakeBroker()
+        mgr = GTTManager(broker, state_dir=tmp_path / "gtt")
+        gtt = mgr.create_stop_loss("RELIANCE", 2300.0, 10)
+        refreshed = BrokerOrder(
+            broker_order_id=gtt.broker_order_id,
+            status=OrderStatus.CANCELLED,
+        )
+        assert gtt.broker_order_id is not None
+        broker.order_statuses[gtt.broker_order_id] = refreshed
+
+        discrepancies = mgr.reconcile_with_broker()
+
+        assert discrepancies == []
+        assert mgr.get(gtt.gtt_id).status == "CANCELLED"
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -434,7 +479,7 @@ class TestLiveTradingSession:
         broker = FakeBroker()
         eng = engine or FakeExecutionEngine()
         ks = kill_switch or FakeKillSwitch()
-        gtt = GTTManager(broker, state_dir=tmp_path / "gtt")
+        gtt = GTTManager(broker, state_dir=tmp_path / "gtt", audit_log=audit_log)
         stale = StaleQuoteDetector(max_age_seconds=60.0, audit_log=audit_log)
         cal = FillCalibrator()
         return LiveTradingSession(
@@ -539,6 +584,18 @@ class TestLiveTradingSession:
         result = session.force_reconcile()
         assert result.clean is False
         assert len(alerts.calls) == 1
+        assert session.state == LiveSessionState.PAUSED
+
+    def test_reconciliation_can_skip_auto_pause(self, tmp_path: Path) -> None:
+        engine = FakeExecutionEngine()
+        engine.reconcile_result = ["RELIANCE: qty mismatch"]
+        session = self._make_session(tmp_path, engine=engine)
+        session.start()
+
+        result = session.force_reconcile(auto_pause_on_mismatch=False)
+
+        assert result.clean is False
+        assert session.state == LiveSessionState.RUNNING
 
     def test_consecutive_loss_tracking(self, tmp_path: Path) -> None:
         session = self._make_session(tmp_path)
@@ -561,6 +618,25 @@ class TestLiveTradingSession:
         session.record_trade_result(-50.0)
         session.record_trade_result(200.0)  # win resets
         assert session.consecutive_losses == 0
+
+    def test_record_fill_calibration_pauses_on_drift(self, tmp_path: Path) -> None:
+        audit = DurableAuditLog(tmp_path / "audit")
+        session = self._make_session(tmp_path, audit_log=audit)
+        session.start()
+
+        entry = session.record_fill_calibration(
+            symbol="RELIANCE",
+            side=Side.BUY,
+            expected_price=100.0,
+            actual_price=102.0,
+            expected_cost=10.0,
+            actual_cost=20.0,
+        )
+
+        assert entry.slippage_bps == pytest.approx(200.0)
+        assert session.state == LiveSessionState.PAUSED
+        event_types = [event.event_type for event in audit.read_events()]
+        assert AuditEventType.FILL_CALIBRATION_RECORDED in event_types
 
     def test_save_and_load_state(self, tmp_path: Path) -> None:
         session = self._make_session(tmp_path)

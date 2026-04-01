@@ -54,6 +54,7 @@ sequenceDiagram
 - [RiskGateway](#riskgateway) — `light.execution.risk_gateway`
 - [PaperBroker](#paperbroker) — `light.execution.paper_broker`
 - [BreezeAdapter](#breezeadapter) — `light.execution.breeze_adapter`
+- [ShadowExecutor](#shadowexecutor) — `light.execution.shadow_executor`
 - [LiveTradingSession & Live Ops](#livetradingsession--live-ops) — `light.execution.live_ops`
 
 ---
@@ -80,6 +81,7 @@ Immutable (frozen dataclass) result of processing a single signal through the pi
 | `fill_price`       | `float \| None`        | Average fill price if filled                        |
 | `fill_quantity`    | `int \| None`          | Quantity filled                                     |
 | `cost`             | `CostBreakdown \| None`| Transaction cost breakdown if filled                |
+| `broker_order`     | `BrokerOrder \| None`  | Final tracked broker-order snapshot for downstream audit/calibration |
 
 ### ExecutionRecoveryReport
 
@@ -183,7 +185,7 @@ ExecutionReport
 5. **Fill processing** — On fill: compute costs first, reject the order path if
      cost computation fails, then call `position_tracker.apply_fill()` with the
      computed cost, append a durable fill event, and dispatch the trade-executed alert.
-6. **Return report** — `ExecutionReport` with fill price, quantity, and cost breakdown.
+6. **Return report** — `ExecutionReport` with fill price, quantity, cost breakdown, and the tracked broker-order snapshot.
 
 ### Design Decisions
 
@@ -603,13 +605,17 @@ RateLimiter(max_per_second: int = 5)
 Logs every broker API interaction for compliance and debugging.
 
 ```python
-AuditLogger(log_dir: Path | str = "logs/audit")
+AuditLogger(
+    log_dir: Path | str = "logs/audit",
+    durable_audit_log: DurableAuditLog | None = None,
+    broker_name: str = "breeze",
+)
 ```
 
 | Method | Description |
 |--------|-------------|
-| `log_request(endpoint, method, payload)` | Record an outgoing request (ISO 8601 timestamp). |
-| `log_response(endpoint, status_code, payload, latency_ms)` | Record a response with latency. |
+| `log_request(endpoint, method, payload)` | Record an outgoing request (ISO 8601 timestamp) and mirror it into the durable audit spine when configured. |
+| `log_response(endpoint, status_code, payload, latency_ms)` | Record a response with latency and mirror it into the durable audit spine when configured. |
 | `entries` *(property)* | Read-only list of all log entries. |
 | `flush_to_file() -> Path` | Write entries to a daily JSONL file (`breeze-YYYY-MM-DD.jsonl`), clear memory. |
 
@@ -620,6 +626,7 @@ BreezeAdapter(
     rate_limiter: RateLimiter | None = None,
     audit_logger: AuditLogger | None = None,
     breeze_client: Any = None,       # inject mock for testing
+    durable_audit_log: DurableAuditLog | None = None,
 )
 ```
 
@@ -643,7 +650,8 @@ Submit an order to Breeze.
 4. On success: set `broker_order_id`, `status = PLACED`.
 5. On failure: set `status = REJECTED`, raise `OrderRejectedError`.
 
-All requests/responses are recorded by the audit logger.
+All requests/responses are recorded by the audit logger, and can additionally be
+mirrored into the durable application audit stream as typed broker events.
 
 #### `cancel_order(broker_order_id: str) -> BrokerOrder`
 
@@ -752,10 +760,13 @@ Broker-side Good-Till-Triggered stop-loss order for disaster recovery.
 | `exchange`       | `Exchange`       | NSE / BSE / etc.                    |
 | `trigger_price`  | `float`          | Price level to trigger sell         |
 | `sell_quantity`   | `int`            | Quantity to sell                    |
+| `broker_order_id` | `str \| None`    | Real broker-side protective order ID |
 | `order_type`     | `OrderType`      | MARKET or LIMIT (default MARKET)    |
 | `limit_price`    | `float \| None`  | Limit price if LIMIT order          |
 | `status`         | `str`            | `"ACTIVE"` by default              |
+| `broker_status`  | `OrderStatus \| None` | Latest broker-reported status snapshot |
 | `created_at`     | `datetime`       | Creation timestamp                  |
+| `updated_at`     | `datetime \| None` | Last broker-sync timestamp         |
 
 #### `QuoteSnapshot`
 
@@ -822,6 +833,7 @@ Manages broker-side GTT stop-loss orders with disk persistence for crash recover
 GTTManager(
     broker: BrokerInterfaceProtocol,
     state_dir: Path | None = None,   # default: "data/gtt"
+    audit_log: DurableAuditLog | None = None,
 )
 ```
 
@@ -829,14 +841,19 @@ GTTManager(
 
 1. Generates sequential GTT ID (`GTT-000001`, `GTT-000002`, …).
 2. Constructs a `BrokerOrder` as `SL_M` (stop-market) or `SL` (stop-limit).
-3. Places via `broker.place_order()`.
+3. Places via `broker.place_order()` and captures the broker-native order ID.
 4. Persists state to `{state_dir}/gtt_state.json`.
 5. **Raises:** `BrokerError` on placement failure.
 
 #### `cancel(gtt_id: str) -> None`
 
-Cancel a GTT order on the broker and remove from local state.
-Raises `ExecutionError` if `gtt_id` not found.
+Cancel a GTT order on the broker using the persisted broker-native order ID and
+mark it `CANCELLED` locally. Raises `ExecutionError` if `gtt_id` is not found or
+if the record has no broker order ID (legacy/unbound protective order).
+
+#### `get(gtt_id: str) -> GTTOrder`
+
+Return one tracked protective order or raise `ExecutionError` if it is unknown.
 
 #### `get_active() -> list[GTTOrder]`
 
@@ -845,6 +862,12 @@ All active GTT orders.
 #### `get_by_symbol(symbol: str) -> list[GTTOrder]`
 
 GTT orders for a specific symbol.
+
+#### `reconcile_with_broker() -> list[str]`
+
+Refresh all tracked protective orders against broker-reported state using
+`get_order_status(...)`. Returns discrepancy strings for any order that cannot be
+safely reconciled.
 
 **Persistence format** (`gtt_state.json`):
 
@@ -856,7 +879,13 @@ GTT orders for a specific symbol.
     "exchange": "NSE",
     "trigger_price": 2500.0,
     "sell_quantity": 100,
-    "status": "ACTIVE"
+    "broker_order_id": "BRK-000001",
+    "order_type": "MARKET",
+    "limit_price": null,
+    "status": "ACTIVE",
+    "broker_status": "PLACED",
+    "created_at": "2026-04-01T00:00:00+00:00",
+    "updated_at": "2026-04-01T00:00:01+00:00"
   }
 ]
 ```
@@ -891,6 +920,37 @@ Average cost deviation percentage (returns `0` if no entries).
 #### `within_tolerance(*, max_slippage_bps=50.0, max_cost_dev_pct=30.0) -> bool`
 
 `True` if average slippage ≤ 50 bps **and** average cost deviation ≤ 30% (or no entries).
+
+---
+
+### ShadowExecutor
+
+Runs the paper execution stack in **shadow mode** using live-seeded quotes, then
+compares later broker outcomes back to the predicted shadow fill.
+
+```python
+ShadowExecutor(
+    execution_engine: ExecutionEngine,
+    paper_broker: PaperBroker,
+    *,
+    fill_calibrator: FillCalibrator | None = None,
+    cost_calibrator: OnlineCostCalibrator | None = None,
+    audit_log: DurableAuditLog | None = None,
+)
+```
+
+| Method | Description |
+|--------|-------------|
+| `seed_quote(...) -> ShadowQuoteSnapshot` | Seed the shadow paper broker with a live quote and optional available quantity. |
+| `simulate(signals, portfolio) -> list[ShadowOrderRecord]` | Run the normal execution stack in shadow mode and persist predicted broker-order snapshots. |
+| `record_live_fill(shadow_order_id, actual_broker_order, *, actual_cost=0.0, ...) -> ShadowComparisonResult` | Compare a real broker outcome against the predicted shadow order, write calibration events, and optionally feed the online cost calibrator. |
+| `records` / `comparisons` | Read-only recorded shadow predictions and observed comparisons. |
+| `within_tolerance() -> bool` | Proxy for the attached `FillCalibrator` tolerance gate. |
+
+The shadow path writes durable `SHADOW_ORDER_RECORDED`,
+`SHADOW_COMPARISON_RECORDED`, and `FILL_CALIBRATION_RECORDED` events so broker
+onboarding evidence lives in the same append-only audit stream as execution and
+recovery.
 
 ---
 
@@ -972,7 +1032,8 @@ Returns `True` only if all checks pass.
 | Method                  | Description                                                     |
 |-------------------------|-----------------------------------------------------------------|
 | `maybe_reconcile()`     | Run reconciliation if `recon_interval_minutes` has elapsed.     |
-| `force_reconcile()`     | Immediate reconciliation; appends `ReconciliationResult` to history, dispatches alert on mismatch. |
+| `force_reconcile(auto_pause_on_mismatch=True)` | Immediate reconciliation; appends `ReconciliationResult` to history, dispatches alert on mismatch, and fail-closes to `PAUSED` by default when discrepancies appear. |
+| `record_fill_calibration(...)` | Record expected-vs-actual fill drift, emit a durable calibration event, and pause the session if tolerance degrades. |
 
 #### Circuit Breaker
 
@@ -987,7 +1048,7 @@ Returns `True` only if all checks pass.
 |-----------------|---------------------------------------------------------------------|
 | `save_state()`  | Write session state to `{state_dir}/session_state.json`. Returns `Path`. |
 | `load_state()`  | Restore from disk. Returns `True` on success, `False` on failure.    |
-| `recover_from_audit()` | Rebuild execution state from the durable audit stream, reload GTT/session state, reconcile with broker truth, and fail closed to `PAUSED` or `KILLED` when needed. |
+| `recover_from_audit()` | Rebuild execution state from the durable audit stream, reload GTT/session state, reconcile both positions and known protective orders with broker truth, and fail closed to `PAUSED` or `KILLED` when needed. |
 
 **Persisted fields:** `state`, `session_start`, `consecutive_losses`,
 `recon_count`, `saved_at`. Reconciliation history can now be rebuilt from

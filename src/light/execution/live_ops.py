@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from enum import Enum, auto
 from pathlib import Path
@@ -20,11 +20,16 @@ from light.core.errors import BrokerError, ExecutionError
 from light.core.types import (
     BrokerOrder,
     Exchange,
+    OrderStatus,
     OrderType,
     ProductType,
     Side,
 )
-from light.observability.audit import AuditDomain, AuditEventType
+from light.observability.audit import (
+    AuditDomain,
+    AuditEventType,
+    serialize_broker_order,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -87,12 +92,15 @@ class GTTOrder:
     exchange: Exchange
     trigger_price: float
     sell_quantity: int
+    broker_order_id: str | None = None
     order_type: OrderType = OrderType.MARKET
     limit_price: float | None = None
     status: str = "ACTIVE"
+    broker_status: OrderStatus | None = None
     created_at: datetime = field(
         default_factory=lambda: datetime.now(UTC),
     )
+    updated_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -225,11 +233,13 @@ class GTTManager:
         self,
         broker: BrokerInterfaceProtocol,
         state_dir: Path | None = None,
+        audit_log: DurableAuditLog | None = None,
     ) -> None:
         self._broker = broker
         self._state_dir = state_dir or Path("data/gtt")
         self._orders: dict[str, GTTOrder] = {}
         self._counter = 0
+        self._audit_log = audit_log
 
     def create_stop_loss(
         self,
@@ -243,17 +253,6 @@ class GTTManager:
         """Create a GTT stop-loss order on the broker."""
         self._counter += 1
         gtt_id = f"GTT-{self._counter:06d}"
-
-        order_type = OrderType.LIMIT if limit_price else OrderType.MARKET
-        gtt = GTTOrder(
-            gtt_id=gtt_id,
-            symbol=symbol,
-            exchange=exchange,
-            trigger_price=trigger_price,
-            sell_quantity=quantity,
-            order_type=order_type,
-            limit_price=limit_price,
-        )
 
         # Place with broker (SL order)
         broker_order = BrokerOrder(
@@ -269,13 +268,29 @@ class GTTManager:
         )
 
         try:
-            self._broker.place_order(broker_order)
+            placed_order = self._broker.place_order(broker_order)
         except BrokerError:
             logger.exception("Failed to place GTT %s for %s", gtt_id, symbol)
             raise
 
+        order_type = OrderType.LIMIT if limit_price else OrderType.MARKET
+        updated_at = _broker_order_timestamp(placed_order)
+        gtt = GTTOrder(
+            gtt_id=gtt_id,
+            symbol=symbol,
+            exchange=exchange,
+            trigger_price=trigger_price,
+            sell_quantity=quantity,
+            broker_order_id=placed_order.broker_order_id,
+            order_type=order_type,
+            limit_price=limit_price,
+            status=_gtt_status_from_broker_status(placed_order.status),
+            broker_status=placed_order.status,
+            updated_at=updated_at,
+        )
         self._orders[gtt_id] = gtt
         self._persist()
+        self._record_state("created", gtt, placed_order)
         logger.info(
             "GTT %s created: %s @ %.2f x %d",
             gtt_id, symbol, trigger_price, quantity,
@@ -288,22 +303,73 @@ class GTTManager:
         if gtt is None:
             msg = f"GTT {gtt_id} not found"
             raise ExecutionError(msg)
+        if gtt.broker_order_id is None:
+            msg = (
+                f"GTT {gtt_id} is missing a broker order id; "
+                "manual broker reconciliation is required"
+            )
+            raise ExecutionError(msg)
         # Cancel via broker
         try:
-            self._broker.cancel_order(gtt_id)
+            result = self._broker.cancel_order(gtt.broker_order_id)
         except BrokerError:
             logger.exception("Failed to cancel GTT %s", gtt_id)
             raise
-        del self._orders[gtt_id]
+        updated = replace(
+            gtt,
+            status="CANCELLED",
+            broker_status=result.status,
+            updated_at=_broker_order_timestamp(result),
+        )
+        self._orders[gtt_id] = updated
         self._persist()
+        self._record_state("cancelled", updated, result)
 
     def get_active(self) -> list[GTTOrder]:
         """Return all active GTT orders."""
-        return list(self._orders.values())
+        return [gtt for gtt in self._orders.values() if gtt.status == "ACTIVE"]
+
+    def get(self, gtt_id: str) -> GTTOrder:
+        """Return a single tracked GTT order."""
+        try:
+            return self._orders[gtt_id]
+        except KeyError:
+            raise ExecutionError(f"GTT {gtt_id} not found") from None
 
     def get_by_symbol(self, symbol: str) -> list[GTTOrder]:
         """Return GTT orders for a specific symbol."""
         return [g for g in self._orders.values() if g.symbol == symbol]
+
+    def reconcile_with_broker(self) -> list[str]:
+        """Refresh tracked GTT orders against broker-reported state."""
+        discrepancies: list[str] = []
+        changed = False
+        for gtt_id, gtt in list(self._orders.items()):
+            if gtt.broker_order_id is None:
+                discrepancies.append(
+                    f"GTT {gtt_id} has no broker order id; manual reconciliation required"
+                )
+                continue
+            try:
+                broker_order = self._broker.get_order_status(gtt.broker_order_id)
+            except BrokerError as exc:
+                discrepancies.append(
+                    f"GTT {gtt_id} status refresh failed: {exc}"
+                )
+                continue
+            updated = replace(
+                gtt,
+                status=_gtt_status_from_broker_status(broker_order.status),
+                broker_status=broker_order.status,
+                updated_at=_broker_order_timestamp(broker_order),
+            )
+            if updated != gtt:
+                self._orders[gtt_id] = updated
+                changed = True
+            self._record_state("synced", updated, broker_order)
+        if changed:
+            self._persist()
+        return discrepancies
 
     def _persist(self) -> None:
         """Save GTT state to disk for recovery."""
@@ -316,7 +382,13 @@ class GTTManager:
                 "exchange": g.exchange.value,
                 "trigger_price": g.trigger_price,
                 "sell_quantity": g.sell_quantity,
+                "broker_order_id": g.broker_order_id,
+                "order_type": g.order_type.name,
+                "limit_price": g.limit_price,
                 "status": g.status,
+                "broker_status": g.broker_status.name if g.broker_status is not None else None,
+                "created_at": g.created_at.isoformat(),
+                "updated_at": g.updated_at.isoformat() if g.updated_at is not None else None,
             }
             for g in self._orders.values()
         ]
@@ -331,6 +403,8 @@ class GTTManager:
             raw: list[dict[str, Any]] = json.loads(path.read_text())
         except (json.JSONDecodeError, OSError):
             return 0
+        self._orders.clear()
+        max_counter = 0
         for item in raw:
             gtt = GTTOrder(
                 gtt_id=item["gtt_id"],
@@ -338,10 +412,92 @@ class GTTManager:
                 exchange=Exchange(item["exchange"]),
                 trigger_price=item["trigger_price"],
                 sell_quantity=item["sell_quantity"],
+                broker_order_id=item.get("broker_order_id"),
+                order_type=OrderType[item.get("order_type", OrderType.MARKET.name)],
+                limit_price=item.get("limit_price"),
                 status=item.get("status", "ACTIVE"),
+                broker_status=(
+                    OrderStatus[item["broker_status"]]
+                    if item.get("broker_status")
+                    else None
+                ),
+                created_at=(
+                    datetime.fromisoformat(item["created_at"])
+                    if item.get("created_at")
+                    else datetime.now(UTC)
+                ),
+                updated_at=(
+                    datetime.fromisoformat(item["updated_at"])
+                    if item.get("updated_at")
+                    else None
+                ),
             )
             self._orders[gtt.gtt_id] = gtt
+            max_counter = max(max_counter, _parse_gtt_sequence(gtt.gtt_id))
+        self._counter = max(self._counter, max_counter)
         return len(raw)
+
+    def _record_state(
+        self,
+        action: str,
+        gtt: GTTOrder,
+        broker_order: BrokerOrder | None = None,
+    ) -> None:
+        if self._audit_log is None:
+            return
+        payload: dict[str, Any] = {
+            "action": action,
+            "gtt": _serialize_gtt_order(gtt),
+        }
+        if broker_order is not None:
+            payload["broker_order"] = serialize_broker_order(broker_order)
+        self._audit_log.record(
+            AuditDomain.BROKER,
+            AuditEventType.PROTECTIVE_ORDER_STATE_RECORDED,
+            payload,
+        )
+
+
+def _gtt_status_from_broker_status(status: OrderStatus) -> str:
+    if status in {
+        OrderStatus.CREATED,
+        OrderStatus.SUBMITTED,
+        OrderStatus.PLACED,
+        OrderStatus.PARTIALLY_FILLED,
+    }:
+        return "ACTIVE"
+    return status.name
+
+
+def _broker_order_timestamp(order: BrokerOrder) -> datetime:
+    for timestamp in (order.filled_at, order.submitted_at, order.created_at):
+        if timestamp is not None:
+            return timestamp
+    return datetime.now(UTC)
+
+
+def _parse_gtt_sequence(gtt_id: str) -> int:
+    prefix, _, suffix = gtt_id.partition("-")
+    if prefix != "GTT" or not suffix.isdigit():
+        return 0
+    return int(suffix)
+
+
+def _serialize_gtt_order(gtt: GTTOrder) -> dict[str, Any]:
+    return {
+        "gtt_id": gtt.gtt_id,
+        "symbol": gtt.symbol,
+        "exchange": gtt.exchange.name,
+        "trigger_price": gtt.trigger_price,
+        "sell_quantity": gtt.sell_quantity,
+        "broker_order_id": gtt.broker_order_id,
+        "order_type": gtt.order_type.name,
+        "limit_price": gtt.limit_price,
+        "status": gtt.status,
+        "broker_status": gtt.broker_status.name if gtt.broker_status is not None else None,
+        "created_at": gtt.created_at.isoformat(),
+        "updated_at": gtt.updated_at.isoformat() if gtt.updated_at is not None else None,
+    }
 
 
 # ── Fill Calibration ─────────────────────────────────────────────────────────
@@ -716,7 +872,7 @@ class LiveTradingSession:
             return None
         return self.force_reconcile()
 
-    def force_reconcile(self) -> ReconciliationResult:
+    def force_reconcile(self, *, auto_pause_on_mismatch: bool = True) -> ReconciliationResult:
         """Force an immediate reconciliation."""
         start = time.monotonic()
         discrepancies = self._engine.reconcile()
@@ -736,6 +892,8 @@ class LiveTradingSession:
                 "Reconciliation found %d discrepancies",
                 len(discrepancies),
             )
+            if auto_pause_on_mismatch:
+                self.pause(f"Reconciliation mismatch: {discrepancies}")
             if self._alerts is not None:
                 self._alerts.on_reconciliation_mismatch(
                     expected={"clean": True},
@@ -743,6 +901,43 @@ class LiveTradingSession:
                 )
 
         return result
+
+    def record_fill_calibration(
+        self,
+        *,
+        symbol: str,
+        side: Side,
+        expected_price: float,
+        actual_price: float,
+        expected_cost: float,
+        actual_cost: float,
+        pause_on_drift: bool = True,
+    ) -> FillCalibrationEntry:
+        """Record fill drift and pause the session if calibration degrades."""
+        entry = self._calibrator.record(
+            symbol,
+            side,
+            expected_price,
+            actual_price,
+            expected_cost,
+            actual_cost,
+        )
+        if self._audit_log is not None:
+            self._audit_log.record(
+                AuditDomain.EXECUTION,
+                AuditEventType.FILL_CALIBRATION_RECORDED,
+                {
+                    "entry": entry,
+                    "within_tolerance": self._calibrator.within_tolerance(),
+                },
+            )
+        if pause_on_drift and not self._calibrator.within_tolerance():
+            self.pause(
+                "Fill calibration drift: "
+                f"{self._calibrator.avg_slippage_bps():.1f}bps slippage, "
+                f"{self._calibrator.avg_cost_deviation_pct():.1f}% cost deviation"
+            )
+        return entry
 
     # ── Consecutive Loss Tracking ─────────────────────────────────────
 
@@ -860,6 +1055,8 @@ class LiveTradingSession:
                 )
 
         gtt_orders_loaded = self._gtt.load_state()
+        gtt_discrepancies = tuple(self._gtt.reconcile_with_broker()) if gtt_orders_loaded else ()
+        combined_discrepancies = engine_recovery.discrepancies + gtt_discrepancies
 
         if self._kill_switch.is_active():
             self._state = LiveSessionState.KILLED
@@ -869,11 +1066,11 @@ class LiveTradingSession:
                 reason="Kill switch remains active after recovery",
                 recovered_orders=engine_recovery.recovered_orders,
                 recovered_fills=engine_recovery.recovered_fills,
-                discrepancies=engine_recovery.discrepancies,
+                discrepancies=combined_discrepancies,
                 gtt_orders_loaded=gtt_orders_loaded,
             )
 
-        if engine_recovery.discrepancies:
+        if combined_discrepancies:
             self._state = LiveSessionState.PAUSED
             return SessionRecoveryResult(
                 recovered_state=self._state,
@@ -881,7 +1078,7 @@ class LiveTradingSession:
                 reason="Broker reconciliation mismatch after replay",
                 recovered_orders=engine_recovery.recovered_orders,
                 recovered_fills=engine_recovery.recovered_fills,
-                discrepancies=engine_recovery.discrepancies,
+                discrepancies=combined_discrepancies,
                 gtt_orders_loaded=gtt_orders_loaded,
             )
 
@@ -900,7 +1097,7 @@ class LiveTradingSession:
             reason=reason,
             recovered_orders=engine_recovery.recovered_orders,
             recovered_fills=engine_recovery.recovered_fills,
-            discrepancies=engine_recovery.discrepancies,
+            discrepancies=combined_discrepancies,
             gtt_orders_loaded=gtt_orders_loaded,
         )
 

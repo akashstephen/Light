@@ -13,6 +13,12 @@ from light.execution.order_manager import OrderManager
 from light.execution.paper_broker import PaperBroker
 from light.execution.position_tracker import PositionTracker
 from light.execution.risk_gateway import RiskCheckResult, RiskGateway
+from light.execution.shadow_executor import (
+    ShadowComparisonResult,
+    ShadowExecutor,
+    ShadowOrderRecord,
+    ShadowQuoteSnapshot,
+)
 
 __all__ = [
     "AuditLogger",
@@ -29,5 +35,9 @@ __all__ = [
     "RateLimiter",
     "RiskCheckResult",
     "RiskGateway",
+    "ShadowComparisonResult",
+    "ShadowExecutor",
+    "ShadowOrderRecord",
+    "ShadowQuoteSnapshot",
     "StaleQuoteDetector",
 ]

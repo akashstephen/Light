@@ -24,6 +24,7 @@ from light.core.types import (
     ProductType,
     Side,
 )
+from light.observability.audit import AuditDomain, AuditEventType, DurableAuditLog
 
 
 class RateLimiter:
@@ -56,11 +57,18 @@ class RateLimiter:
 class AuditLogger:
     """Logs every broker API interaction for compliance."""
 
-    def __init__(self, log_dir: Path | str = "logs/audit") -> None:
+    def __init__(
+        self,
+        log_dir: Path | str = "logs/audit",
+        durable_audit_log: DurableAuditLog | None = None,
+        broker_name: str = "breeze",
+    ) -> None:
         self.log_dir = Path(log_dir)
         self.log_dir.mkdir(parents=True, exist_ok=True)
         self.logger = logging.getLogger("light.audit")
         self._entries: list[dict[str, Any]] = []
+        self._durable_audit_log = durable_audit_log
+        self._broker_name = broker_name
 
     def log_request(self, endpoint: str, method: str, payload: dict[str, Any]) -> None:
         entry = {
@@ -72,6 +80,17 @@ class AuditLogger:
         }
         self._entries.append(entry)
         self.logger.info("API Request: %s %s", method, endpoint)
+        if self._durable_audit_log is not None:
+            self._durable_audit_log.record(
+                AuditDomain.BROKER,
+                AuditEventType.BROKER_REQUEST_RECORDED,
+                {
+                    "broker": self._broker_name,
+                    "endpoint": endpoint,
+                    "method": method,
+                    "payload": payload,
+                },
+            )
 
     def log_response(
         self, endpoint: str, status_code: int, payload: dict[str, Any], latency_ms: float
@@ -86,6 +105,18 @@ class AuditLogger:
         }
         self._entries.append(entry)
         self.logger.info("API Response: %s %d (%.0fms)", endpoint, status_code, latency_ms)
+        if self._durable_audit_log is not None:
+            self._durable_audit_log.record(
+                AuditDomain.BROKER,
+                AuditEventType.BROKER_RESPONSE_RECORDED,
+                {
+                    "broker": self._broker_name,
+                    "endpoint": endpoint,
+                    "status_code": status_code,
+                    "latency_ms": latency_ms,
+                    "payload": payload,
+                },
+            )
 
     @property
     def entries(self) -> list[dict[str, Any]]:
@@ -114,9 +145,10 @@ class BreezeAdapter:
         rate_limiter: RateLimiter | None = None,
         audit_logger: AuditLogger | None = None,
         breeze_client: Any = None,
+        durable_audit_log: DurableAuditLog | None = None,
     ) -> None:
         self.rate_limiter = rate_limiter or RateLimiter()
-        self.audit = audit_logger or AuditLogger()
+        self.audit = audit_logger or AuditLogger(durable_audit_log=durable_audit_log)
         self._client = breeze_client
         self._connected = False
         self._subscriptions: dict[str, Any] = {}

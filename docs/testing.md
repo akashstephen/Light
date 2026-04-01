@@ -2,7 +2,7 @@
 
 ## Overview
 
-Light has a comprehensive test suite with **1008 tests** across **46** test modules. Tests are organized into three categories: unit tests, acceptance tests, and integration tests.
+Light has a comprehensive test suite with **1017 tests** across **48** test modules. Tests are organized into three categories: unit tests, acceptance tests, and integration tests.
 
 ## Running Tests
 
@@ -65,12 +65,13 @@ Each module has a corresponding test file. Tests use **fake implementations** (n
 | `test_feature_store.py` | `light.research.feature_store` | 21 | Versioned caching, point-in-time compute boundaries, leakage prevention, Parquet I/O |
 | `test_postmortem.py` | `light.research.postmortem` | 16 | Trade analysis, metrics |
 | `test_dashboard_research.py` | `light.dashboard.research` | 12 | Rolling Sharpe, equity curves, monthly grid |
-| `test_execution_engine.py` | `light.execution.engine` | 30 | Signal→fill pipeline, durable audit emission, recovery replay, broker-order isolation |
+| `test_execution_engine.py` | `light.execution.engine` | 30 | Signal→fill pipeline, durable audit emission, recovery replay, broker-order snapshots |
 | `test_order_manager.py` | `light.execution.order_manager` | 32 | State machine, idempotency, in-memory + durable audit log, defensive-copy isolation |
 | `test_position_tracker.py` | `light.execution.position_tracker` | 30 | Weighted-avg cost, reconciliation, ledger-backed position state |
 | `test_risk_gateway.py` | `light.execution.risk_gateway` | 32 | Pre-trade checks, block list, quote-backed market validation, fail-closed equity, recovery counters |
-| `test_breeze_adapter.py` | `light.execution.breeze_adapter`, `light.execution.paper_broker` | 23 | Rate limiter, audit logger, quote-driven paper fills, partial fills, latency timestamps |
-| `test_live_ops.py` | `light.execution.live_ops` | 53 | GTT, stale quotes, durable session recovery, fill calibration, paper-to-live gate |
+| `test_breeze_adapter.py` | `light.execution.breeze_adapter`, `light.execution.paper_broker` | 24 | Rate limiter, dual-path broker audit logging, quote-driven paper fills, partial fills, latency timestamps |
+| `test_live_ops.py` | `light.execution.live_ops` | 57 | GTT lifecycle truth, stale quotes, durable session recovery, calibration drift, paper-to-live gate |
+| `test_shadow_executor.py` | `light.execution.shadow_executor` | 4 | Live-seeded shadow quotes, predicted orders, broker comparison, cost-calibrator feed-through |
 | `test_multi_strategy.py` | `light.portfolio.multi_strategy` | 25 | Capital allocation, NAV-based sleeve accounting, mark-to-market drawdown |
 | `test_health_scoring.py` | `light.portfolio.health_scoring` | 17 | Composite scoring, float precision |
 | `test_exposure_monitor.py` | `light.portfolio.exposure_monitor` | 19 | Gross/net/sector tracking |

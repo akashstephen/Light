@@ -17,6 +17,7 @@ Extends paper trading to live trading with real capital. Adds GTT safety stops, 
 
 ### In Scope
 - Live order placement through Breeze (real money)
+- Shadow execution capture against live-seeded quotes before any live-capital rollout
 - Paper → Live gate checklist completion
 - Minimum capital allocation (1 lot or INR 5L)
 - GTT orders as broker-side safety stops
@@ -25,6 +26,7 @@ Extends paper trading to live trading with real capital. Adds GTT safety stops, 
 - Disaster recovery with state recovery from disk plus durable audit replay
 - 30-minute reconciliation frequency
 - Calibration: compare live fills vs paper vs backtest assumptions
+- Broker request/response truth mirrored into the durable audit spine
 - Paper-to-live degradation factor computation
 
 ### Out of Scope (Deferred)
@@ -56,6 +58,11 @@ Extends paper trading to live trading with real capital. Adds GTT safety stops, 
 - [ ] Cost model recalibrated: actual vs modeled within 30%
 - [ ] Slippage model recalibrated: actual vs modeled within 50%
 - [ ] Survived 1+ high-volatility day (VIX > 20)
+- [x] Shadow execution can capture predicted fills and later compare broker outcomes in the durable audit stream
+- [x] Protective orders persist broker-native IDs/status and reconcile known state after recovery
+- [x] Reconciliation mismatch auto-pauses the live session by default
+- [x] Fill calibration drift can pause the session and emit durable calibration evidence
+- [x] Broker API request/response events can be mirrored into the durable audit spine
 - [x] Restart recovery replays durable audit state and fails closed to `PAUSED` / `KILLED` on mismatch
 
 ## Architecture References

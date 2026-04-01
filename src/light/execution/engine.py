@@ -57,6 +57,7 @@ class ExecutionReport:
     fill_price: float | None = None
     fill_quantity: int | None = None
     cost: CostBreakdown | None = None
+    broker_order: BrokerOrder | None = None
 
 
 @dataclass(frozen=True)
@@ -346,6 +347,7 @@ class ExecutionEngine:
                 order=signal,
                 accepted=False,
                 rejection_reason=f"Broker error: {exc}",
+                broker_order=self._tracked_order_snapshot(broker_order.order_id),
             )
 
         cost: CostBreakdown | None = None
@@ -373,6 +375,7 @@ class ExecutionEngine:
                     order=signal,
                     accepted=False,
                     rejection_reason=reason,
+                    broker_order=self._tracked_order_snapshot(broker_order.order_id),
                 )
 
         # 4. Update OrderManager with broker response
@@ -395,6 +398,7 @@ class ExecutionEngine:
                 order=signal,
                 accepted=False,
                 rejection_reason=reason,
+                broker_order=self._tracked_order_snapshot(broker_order.order_id),
             )
 
         # 6. Handle fill (full or partial)
@@ -439,6 +443,7 @@ class ExecutionEngine:
             fill_price=filled_order.avg_fill_price if filled_order.filled_quantity else None,
             fill_quantity=filled_order.filled_quantity or None,
             cost=cost,
+            broker_order=self._tracked_order_snapshot(broker_order.order_id),
         )
 
     def _sync_order_status(
@@ -542,6 +547,9 @@ class ExecutionEngine:
         if self._audit_log is None:
             return
         self._audit_log.record(domain, event_type, payload)
+
+    def _tracked_order_snapshot(self, order_id: str) -> BrokerOrder:
+        return self._order_manager.get_order(order_id)
 
     def _restore_risk_state(self, risk_report: dict[str, Any]) -> None:
         last_reset_date = risk_report.get("last_reset_date")

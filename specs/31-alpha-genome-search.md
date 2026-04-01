@@ -7,7 +7,7 @@
 | **Priority** | P2 Parallel |
 | **Effort** | 3-4 weeks |
 | **Architecture Refs** | Section 13.8 — Alpha Genome Search |
-| **Status** | `[ ]` Not Started |
+| **Status** | `[~] Experimental / Quarantined` |
 
 ## Purpose
 
@@ -34,14 +34,14 @@ Represent trading strategies as **genomes** — structured, composable represent
 - Convergence detection (mean fitness plateau or diversity < threshold)
 - Diversity tracking (pairwise Hamming distance on encoded genomes)
 - Mutation history tracking per genome
-- Logging all genomes to hypothesis registry
+- Optional durable trial-ledger logging for evaluated genomes
 - Seeding options: random, known-good strategies, or hybrid (50/50, recommended)
 
 ### Out of Scope (Deferred)
 - Multi-objective evolutionary optimization (single fitness: OOS Sharpe)
 - Co-evolution of complementary strategy pairs
 - Intraday-frequency genome search (daily-frequency only initially, due to compute cost)
-- Automatic deployment of evolved genomes (human review required before paper trading)
+- Automatic deployment of evolved genomes (blocked until they re-enter the governed discovery/promotion path)
 - Neural architecture search for signal genes
 
 ## Dependencies
@@ -202,8 +202,9 @@ Converged if any:
 3. Genomes with < 30 OOS trades → fitness = 0
 4. Maximum 50 generations (hard cap, prevents OOS overfitting)
 5. Maximum 5 generations per day (compute budget)
-6. All genomes logged to hypothesis registry (audit trail)
-7. "Successful" genomes require human review before paper trading
+6. When a trial ledger is configured, evaluated genomes are durably logged with
+   quarantine metadata
+7. Returned top genomes are explicitly marked `promotion_state="quarantined"`
 8. Search is HYPOTHESIS GENERATION, not deployment
 
 ## Acceptance Criteria
@@ -217,7 +218,8 @@ Converged if any:
 - [ ] Fitness = 0 for genomes with < 30 OOS trades
 - [ ] Diversity metric computed correctly via pairwise Hamming
 - [ ] Convergence detection halts search when appropriate
-- [ ] All genomes logged to hypothesis registry
+- [x] When configured with a trial ledger, evaluated genomes are durably logged
+- [x] Exported top genomes are explicitly quarantined from production promotion
 - [ ] Control test: 100 evolved genomes produce 2x+ pass rate vs 100 random genomes
 
 ## Architecture References

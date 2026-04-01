@@ -2,7 +2,7 @@
 
 ## Overview
 
-Light has a comprehensive test suite with **995 tests** across **44** test modules. Tests are organized into three categories: unit tests, acceptance tests, and integration tests.
+Light has a comprehensive test suite with **1008 tests** across **46** test modules. Tests are organized into three categories: unit tests, acceptance tests, and integration tests.
 
 ## Running Tests
 
@@ -60,7 +60,8 @@ Each module has a corresponding test file. Tests use **fake implementations** (n
 | `test_backtest_engine.py` | `light.backtest.engine` | 21 | No-lookahead, accounting identity, shared-ledger-backed cost integration |
 | `test_walk_forward.py` | `light.backtest.walk_forward` | 20 | Explicit fit/evaluate contract, embargoed windows, independent OOS selection, bootstrap CIs |
 | `test_hypothesis_registry.py` | `light.research.registry` | 16 | Hypothesis lifecycle, persistence |
-| `test_strategy_registry.py` | `light.research.strategy_registry` | 12 | Strategy versioning, metadata |
+| `test_strategy_registry.py` | `light.research.strategy_registry` | 14 | Strategy lifecycle, durable promotion evidence enforcement |
+| `test_trial_ledger.py` | `light.research.trial_ledger` | 5 | Durable trial counts, promotion evidence validation, genome quarantine |
 | `test_feature_store.py` | `light.research.feature_store` | 21 | Versioned caching, point-in-time compute boundaries, leakage prevention, Parquet I/O |
 | `test_postmortem.py` | `light.research.postmortem` | 16 | Trade analysis, metrics |
 | `test_dashboard_research.py` | `light.dashboard.research` | 12 | Rolling Sharpe, equity curves, monthly grid |
@@ -83,8 +84,8 @@ Each module has a corresponding test file. Tests use **fake implementations** (n
 | `test_options_greeks.py` | `light.options.greeks` | 25 | Black-Scholes validation, Greeks, IV solver |
 | `test_iv_surface.py` | `light.options.iv_surface` | 22 | Surface construction, SVI constraints, smile interpolation |
 | `test_digital_twin.py` | `light.simulation.digital_twin` | 31 | Market simulation, replay cost accounting |
-| `test_discovery.py` | `light.research.discovery` | 43 | Hypothesis generators, priority ranking, dedup, DSR-aware immutable gates |
-| `test_genome_search.py` | `light.research.genome_search` | 43 | Genome schema, evolution, crossover, mutation, min-OOS enforcement |
+| `test_discovery.py` | `light.research.discovery` | 46 | Hypothesis generators, priority ranking, durable trial ledger, DSR-aware immutable gates |
+| `test_genome_search.py` | `light.research.genome_search` | 46 | Genome schema, evolution, crossover, mutation, quarantine-aware trial logging |
 | `test_cemetery.py` | `light.research.cemetery` | 22 | Burial, resurrection scan, failure mining |
 | `test_cost_calibrator.py` | `light.costs.calibrator` | 21 | EWMA models, time buckets, decay |
 
@@ -109,6 +110,13 @@ Validates paper trading pipeline end-to-end:
 - Order state machine transitions (CREATED → SUBMITTED → FILLED / PARTIALLY_FILLED / REJECTED)
 - Position reconciliation after trades
 - Quote-driven market fills, partial fills, and hard rejection of unpriced market orders
+
+#### Gate 3.5 — `test_research_promotion_evidence.py` (1 test)
+
+Validates governed research promotion:
+- Discovery candidates persist durable trial/gate evidence before promotion
+- Paper and live lifecycle transitions require stage-matched promotion evidence
+- Strategy records retain the durable evidence chain used to cross the production boundary
 
 ## Writing New Tests
 

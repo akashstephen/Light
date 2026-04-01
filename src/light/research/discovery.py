@@ -13,12 +13,17 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
 from light.backtest.walk_forward import deflated_sharpe_ratio
+from light.research.trial_ledger import (
+    ExperimentTrialLedger,
+    PromotionStage,
+    TrialSource,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -271,6 +276,22 @@ _REQUIRED_MANIFEST_FIELDS: set[str] = {
 }
 
 
+def _serialize_gate_result(gate_result: GateResult) -> dict[str, Any]:
+    payload = asdict(gate_result)
+    payload["all_passed"] = gate_result.all_passed
+    return payload
+
+
+def _serialize_fingerprint(
+    fingerprint: ExperimentFingerprint | None,
+) -> dict[str, Any] | None:
+    if fingerprint is None:
+        return None
+    payload = asdict(fingerprint)
+    payload["fingerprint_hash"] = fingerprint.to_hash()
+    return payload
+
+
 class HypothesisDiscoveryEngine:
     """Autonomous hypothesis generation and evaluation pipeline.
 
@@ -284,6 +305,7 @@ class HypothesisDiscoveryEngine:
         registry_dir: Path | str = "registry",
         gates: GateThresholds | None = None,
         budget: ResearchBudget | None = None,
+        trial_ledger: ExperimentTrialLedger | None = None,
     ) -> None:
         from pathlib import Path as _Path
 
@@ -292,6 +314,7 @@ class HypothesisDiscoveryEngine:
         self.discovery_dir.mkdir(parents=True, exist_ok=True)
         self.gates = gates or GateThresholds()
         self.budget = budget or ResearchBudget()
+        self.trial_ledger = trial_ledger or ExperimentTrialLedger(self.registry_dir)
 
     # ── Registration ─────────────────────────────────────────────────────
 
@@ -317,6 +340,14 @@ class HypothesisDiscoveryEngine:
             "created_at": now,
             "updated_at": now,
             "priority_score": 0.0,
+            "trial_count": 0,
+            "latest_trial_id": None,
+            "latest_passing_trial_id": None,
+            "latest_trialed_at": None,
+            "latest_gate_report": None,
+            "latest_metrics": None,
+            "promotion_evidence_ids": [],
+            "latest_promotion_evidence_id": None,
             "parent_ids": manifest.get("parent_ids", []),
             **{
                 k: v
@@ -718,6 +749,9 @@ class HypothesisDiscoveryEngine:
     def run_cycle(
         self,
         evaluate_fn: Any | None = None,
+        *,
+        fingerprint: ExperimentFingerprint | None = None,
+        evaluation_metadata: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Run one hypothesis evaluation cycle.
 
@@ -742,25 +776,132 @@ class HypothesisDiscoveryEngine:
         if evaluate_fn is None:
             return {"status": "no_evaluator", "discovery_id": discovery_id}
 
-        metrics = evaluate_fn(hyp)
+        metrics = self._apply_trial_counts(evaluate_fn(hyp))
         gate_result = self.evaluate_gates(metrics)
+        trial_id = self.trial_ledger.record_trial(
+            candidate_id=discovery_id,
+            candidate_source=TrialSource.DISCOVERY,
+            metrics=asdict(metrics),
+            gate_report=_serialize_gate_result(gate_result),
+            gate_thresholds=asdict(self.gates),
+            fingerprint=_serialize_fingerprint(fingerprint),
+            metadata=evaluation_metadata,
+        )
 
         if gate_result.all_passed:
             self.transition_status(discovery_id, DiscoveryStatus.PASSED)
+            self._update_trial_summary(discovery_id, trial_id, mark_as_passing=True)
             return {
                 "status": "keep",
                 "discovery_id": discovery_id,
                 "gate_result": gate_result,
+                "trial_id": trial_id,
             }
 
         self.transition_status(discovery_id, DiscoveryStatus.FAILED)
+        self._update_trial_summary(discovery_id, trial_id, mark_as_passing=False)
         return {
             "status": "discard",
             "discovery_id": discovery_id,
             "gate_result": gate_result,
+            "trial_id": trial_id,
         }
 
+    def create_promotion_evidence(
+        self,
+        discovery_id: str,
+        *,
+        hypothesis_id: str,
+        target_stage: PromotionStage = PromotionStage.PAPER,
+        trial_id: str | None = None,
+        approved_by: str = "system",
+        notes: str = "",
+    ) -> str:
+        """Persist promotion evidence for a passed discovery candidate."""
+
+        data = self.get_hypothesis(discovery_id)
+        selected_trial_id = trial_id or data.get("latest_passing_trial_id")
+        if not isinstance(selected_trial_id, str) or not selected_trial_id:
+            raise ValueError(
+                f"Discovery candidate {discovery_id} has no passing trial evidence"
+            )
+
+        target_status = (
+            DiscoveryStatus.PROMOTED_PAPER
+            if target_stage == PromotionStage.PAPER
+            else DiscoveryStatus.PROMOTED_LIVE
+        )
+        current = DiscoveryStatus(data["status"])
+        allowed = VALID_TRANSITIONS.get(current, [])
+        if target_status not in allowed:
+            raise ValueError(
+                f"Cannot create {target_stage.value} promotion evidence from "
+                f"{current.value}"
+            )
+
+        evidence_id = self.trial_ledger.record_promotion_evidence(
+            candidate_id=discovery_id,
+            candidate_source=TrialSource.DISCOVERY,
+            trial_id=selected_trial_id,
+            target_stage=target_stage,
+            hypothesis_id=hypothesis_id,
+            approved_by=approved_by,
+            notes=notes,
+        )
+        evidence = self.trial_ledger.get_promotion_evidence(evidence_id)
+        if not bool(evidence.get("eligible")):
+            raise ValueError(
+                evidence.get("block_reason")
+                or f"Discovery candidate {discovery_id} is not promotion eligible"
+            )
+
+        promoted = self.transition_status(discovery_id, target_status)
+        promotion_evidence_ids = list(promoted.get("promotion_evidence_ids", []))
+        promotion_evidence_ids.append(evidence_id)
+        promoted["promotion_evidence_ids"] = promotion_evidence_ids
+        promoted["latest_promotion_evidence_id"] = evidence_id
+        promoted["updated_at"] = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        path = self.discovery_dir / f"{discovery_id}.json"
+        path.write_text(json.dumps(promoted, indent=2) + "\n", encoding="utf-8")
+        return evidence_id
+
     # ── Internal ─────────────────────────────────────────────────────────
+
+    def _apply_trial_counts(
+        self, metrics: BacktestMetricsSummary
+    ) -> BacktestMetricsSummary:
+        next_global_trial = self.trial_ledger.count_trials() + 1
+        required_trial_count = max(metrics.n_strategies_tested, next_global_trial)
+        if required_trial_count == metrics.n_strategies_tested:
+            return metrics
+        return replace(
+            metrics,
+            n_strategies_tested=required_trial_count,
+            deflated_sharpe=None,
+        )
+
+    def _update_trial_summary(
+        self,
+        discovery_id: str,
+        trial_id: str,
+        *,
+        mark_as_passing: bool,
+    ) -> None:
+        data = self.get_hypothesis(discovery_id)
+        trial = self.trial_ledger.get_trial(trial_id)
+
+        data["trial_count"] = trial["candidate_trial_number"]
+        data["latest_trial_id"] = trial_id
+        data["latest_trialed_at"] = trial["evaluated_at"]
+        data["latest_gate_report"] = trial["gate_report"]
+        data["latest_metrics"] = trial["metrics"]
+        if mark_as_passing:
+            data["latest_passing_trial_id"] = trial_id
+        data["updated_at"] = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        path = self.discovery_dir / f"{discovery_id}.json"
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
     def _next_id(self) -> str:
         """Auto-increment: DSC-000001, DSC-000002, …"""

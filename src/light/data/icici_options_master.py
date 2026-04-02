@@ -8,6 +8,7 @@ import io
 import logging
 import zipfile
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -30,6 +31,8 @@ logger = logging.getLogger(__name__)
 
 _FO_NSE_SCRIP_MASTER_FILENAME = "FONSEScripMaster.txt"
 _SUPPORTED_INSTRUMENTS = frozenset({"OPTIDX"})
+_LISTING_STATUS_LISTED = "listed"
+_LISTING_STATUS_PRESERVED = "preserved"
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,6 +40,7 @@ class ICICIOptionsImportReport:
     """Summary of an ICICI options-master bootstrap run."""
 
     source: str
+    refresh_date: date
     raw_rows: int
     imported_contracts: int
     skipped_rows: int
@@ -63,6 +67,7 @@ class ICICIOptionsMasterImporter:
         *,
         archive_path: Path | str | None = None,
         underlyings: Sequence[str] | None = None,
+        as_of_date: date | None = None,
     ) -> ICICIOptionsImportReport:
         """Create or refresh ``options_master.json`` from ICICI data."""
         archive_bytes, source = load_icici_security_master_archive(
@@ -75,6 +80,7 @@ class ICICIOptionsMasterImporter:
             underlyings=underlyings,
         )
         master_path = Path(master_file)
+        refresh_date = as_of_date or date.today()
 
         existing_master = OptionsMaster(master_path)
         existing_contracts = {
@@ -87,16 +93,15 @@ class ICICIOptionsMasterImporter:
         for contract, metadata in imported_entries:
             imported_keys.add(contract.contract_key)
             existing_contract = existing_contracts.get(contract.contract_key)
-            merged_metadata = (
+            merged_metadata = _merge_listed_contract_metadata(
                 existing_master.get_metadata(existing_contract)
                 if existing_contract is not None
-                else {}
+                else {},
+                metadata,
+                refresh_date=refresh_date,
             )
             if existing_contract is not None:
                 merged_count += 1
-            merged_metadata.update(
-                {key: value for key, value in metadata.items() if value not in ("", None)}
-            )
             merged_master.add_contract(contract, metadata=merged_metadata)
 
         preserved_existing = 0
@@ -106,13 +111,17 @@ class ICICIOptionsMasterImporter:
             preserved_existing += 1
             merged_master.add_contract(
                 contract,
-                metadata=existing_master.get_metadata(contract),
+                metadata=_preserve_missing_contract_metadata(
+                    existing_master.get_metadata(contract),
+                    refresh_date=refresh_date,
+                ),
             )
 
         merged_master.save()
 
         report = ICICIOptionsImportReport(
             source=source,
+            refresh_date=refresh_date,
             raw_rows=raw_rows,
             imported_contracts=len(imported_entries),
             skipped_rows=skipped_rows,
@@ -121,10 +130,11 @@ class ICICIOptionsMasterImporter:
             output_path=master_path,
         )
         logger.info(
-            "Bootstrapped %s option contracts from %s into %s",
+            "Bootstrapped %s option contracts from %s into %s as of %s",
             report.imported_contracts,
             report.source,
             report.output_path,
+            report.refresh_date.isoformat(),
         )
         return report
 
@@ -232,6 +242,52 @@ def _parse_option_row(
     return contract, metadata
 
 
+def _clean_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
+    return {
+        key: value
+        for key, value in metadata.items()
+        if value not in ("", None)
+    }
+
+
+def _merge_listed_contract_metadata(
+    existing_metadata: dict[str, Any],
+    imported_metadata: dict[str, Any],
+    *,
+    refresh_date: date,
+) -> dict[str, Any]:
+    refresh_iso = refresh_date.isoformat()
+    merged = _clean_metadata(existing_metadata)
+    merged.update(_clean_metadata(imported_metadata))
+
+    first_seen = merged.get("first_seen_on", refresh_iso)
+    merged["first_seen_on"] = str(first_seen)
+    merged["last_seen_on"] = refresh_iso
+    merged["listing_status"] = _LISTING_STATUS_LISTED
+    merged.pop("preserved_on", None)
+    return merged
+
+
+def _preserve_missing_contract_metadata(
+    existing_metadata: dict[str, Any],
+    *,
+    refresh_date: date,
+) -> dict[str, Any]:
+    refresh_iso = refresh_date.isoformat()
+    preserved = _clean_metadata(existing_metadata)
+
+    last_seen = preserved.get("last_seen_on")
+    first_seen = preserved.get("first_seen_on")
+    if first_seen is None:
+        preserved["first_seen_on"] = str(last_seen or refresh_iso)
+    if last_seen is None:
+        preserved["last_seen_on"] = str(preserved["first_seen_on"])
+
+    preserved["listing_status"] = _LISTING_STATUS_PRESERVED
+    preserved.setdefault("preserved_on", refresh_iso)
+    return preserved
+
+
 def _clean_field(row: dict[str, str | None], field: str) -> str:
     value = row.get(field)
     return value.strip() if value is not None else ""
@@ -297,6 +353,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"{report.imported_contracts} option contracts from {report.source} "
         f"into {report.output_path} "
         "("
+        f"as_of={report.refresh_date.isoformat()}, "
         f"merged={report.merged_contracts}, "
         f"preserved_existing={report.preserved_existing_contracts}, "
         f"skipped={report.skipped_rows}"

@@ -137,7 +137,10 @@ uv run python -m light.data.icici_options_master \
 
 This reads `FONSEScripMaster.txt`, keeps index option rows (`OPTIDX`), uses
 ICICI `ShortName` as Light's canonical underlying, and preserves historical
-contracts already present in the local options master.
+contracts already present in the local options master. Reruns stamp
+`listing_status`, `first_seen_on`, and `last_seen_on`; contracts that disappear
+from ICICI's live file are retained with `listing_status=preserved` instead of
+being dropped.
 
 A brand-new bootstrap only contains contracts that ICICI lists **today**. If
 you want expired contracts to remain available for backtests, keep
@@ -231,7 +234,8 @@ scripts/run_nifty_options_backfill.sh
 By default it:
 
 - refreshes `config/instruments/options_master.json` from ICICI's daily security master,
-- backfills up to 365 calendar days of history for all currently listed Nifty contracts,
+- backfills up to 365 calendar days of history for the Nifty contracts already tracked in
+  `options_master.json`, including preserved expiries,
 - resumes from any existing Parquet coverage so interrupted runs can continue safely, and
 - tolerates empty deep-OTM/untraded contracts so wide historical backfills do not stop early, and
 - sleeps `0.75` seconds between API calls to stay under ICICI's published
@@ -242,9 +246,14 @@ needed:
 
 ```bash
 LIGHT_NIFTY_BACKFILL_DAYS=90 \
+LIGHT_NIFTY_EXPIRY_LOOKBACK_DAYS=60 \
 LIGHT_NIFTY_UPCOMING_EXPIRIES=3 \
 scripts/run_nifty_options_backfill.sh
 ```
+
+`LIGHT_NIFTY_EXPIRY_LOOKBACK_DAYS` keeps routine archive-maintenance runs focused
+on recent and future expiries while the canonical `options_master.json` still
+preserves older expired contracts for research.
 
 After the VM finishes collecting history, sync the canonical data artifacts back
 to your local research machine before running backtests there:

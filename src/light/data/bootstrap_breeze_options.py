@@ -45,6 +45,7 @@ def bootstrap_breeze_options_history(
     data_dir: Path | str = "data",
     underlyings: Sequence[str],
     master_file: Path | str = DEFAULT_OPTIONS_MASTER_FILE,
+    expiry_on_or_after: date | None = None,
     expiries: Sequence[date] | None = None,
     upcoming_expiries: int | None = None,
     option_types: Sequence[str] | None = None,
@@ -71,6 +72,7 @@ def bootstrap_breeze_options_history(
         end=end,
         underlyings=underlyings,
         master_file=master_file,
+        expiry_on_or_after=expiry_on_or_after,
         expiries=expiries,
         upcoming_expiries=upcoming_expiries,
         option_types=option_types,
@@ -147,6 +149,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Underlying to ingest from the options master (repeatable)",
     )
     expiry_group = parser.add_mutually_exclusive_group()
+    expiry_group.add_argument(
+        "--expiry-on-or-after",
+        type=_parse_iso_date,
+        help=(
+            "Only plan contracts whose expiry is on or after this date; useful "
+            "for rolling archive maintenance runs"
+        ),
+    )
     expiry_group.add_argument(
         "--expiry",
         action="append",
@@ -239,6 +249,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             data_dir=args.data_dir,
             underlyings=args.underlyings,
             master_file=args.master_file,
+            expiry_on_or_after=args.expiry_on_or_after,
             expiries=args.expiries,
             upcoming_expiries=args.upcoming_expiries,
             option_types=args.option_types,

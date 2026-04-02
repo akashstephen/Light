@@ -76,6 +76,7 @@ def resolve_breeze_option_plans(
     end: date,
     underlyings: Sequence[str],
     master_file: Path | str = DEFAULT_OPTIONS_MASTER_FILE,
+    expiry_on_or_after: date | None = None,
     expiries: Sequence[date] | None = None,
     upcoming_expiries: int | None = None,
     expiry_reference_date: date | None = None,
@@ -133,6 +134,8 @@ def resolve_breeze_option_plans(
             if contract.contract_key in seen:
                 continue
             if allowed_expiries is not None and contract.expiry not in allowed_expiries:
+                continue
+            if expiry_on_or_after is not None and contract.expiry < expiry_on_or_after:
                 continue
             if expiry_filter and contract.expiry not in expiry_filter:
                 continue

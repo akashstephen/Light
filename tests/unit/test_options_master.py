@@ -34,6 +34,9 @@ class TestOptionsMaster:
                 "token": "12345",
                 "exchange_code": "NIFTY 50",
                 "name": "NIFTY 50",
+                "first_seen_on": "2025-01-15",
+                "last_seen_on": "2025-01-31",
+                "listing_status": "listed",
             },
         )
         master.save()
@@ -42,6 +45,9 @@ class TestOptionsMaster:
         assert reloaded.lookup("NIFTY", date(2025, 2, 27), 23000.0, OptionType.CE) == contract
         assert reloaded.get_metadata(contract)["token"] == "12345"
         assert reloaded.get_metadata(contract)["exchange_code"] == "NIFTY 50"
+        assert reloaded.get_metadata(contract)["first_seen_on"] == "2025-01-15"
+        assert reloaded.get_metadata(contract)["last_seen_on"] == "2025-01-31"
+        assert reloaded.get_metadata(contract)["listing_status"] == "listed"
 
     def test_filters_contracts_by_underlying_expiry_and_type(
         self,

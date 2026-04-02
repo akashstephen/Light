@@ -104,9 +104,12 @@ uses `settle_price` when provided, otherwise derives intrinsic value from
 `underlying_close` or a same-day underlying bar, and only falls back to the
 option's own expiry close when no settlement inputs are present. Short option
 legs must still be closed before expiry; assignment/short-expiry settlement is
-not modeled yet. Grouped short option legs are therefore supported only in
-research/backtest portfolio flows today; paper/live execution remains on the
-long-only tracking path until the dedicated options paper/live slice lands.
+not modeled yet. Grouped short option legs are supported in the paper execution
+path when submitted with an explicit `position_group_id`, and the execution
+stack now preserves those groups through risk checks, paper fills, audit
+recovery, and exact paper-broker reconciliation. Live/Breeze reconciliation
+still aggregates by contract because the broker does not expose spread-group
+identity.
 
 For synced real Nifty options data, the repository also includes a local
 validation runner:

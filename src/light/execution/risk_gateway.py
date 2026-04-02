@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import date
 from typing import TYPE_CHECKING, Any
 
-from light.core.types import OrderType
+from light.core.types import OrderType, Side
 
 if TYPE_CHECKING:
     from light.core.types import Order, PortfolioState
@@ -55,11 +55,18 @@ class RiskGateway:
         current_date: date | None = None,
     ) -> RiskCheckResult:
         """Run all risk checks and return a pass/fail result with reasons."""
-        self._maybe_reset_daily(current_date or date.today())
+        option_reference_date = current_date or portfolio.date
+        self._maybe_reset_daily(option_reference_date or date.today())
 
         reasons: list[str] = []
 
         self._check_blocked_symbol(order, reasons)
+        self._check_option_contract_constraints(
+            order,
+            portfolio,
+            option_reference_date,
+            reasons,
+        )
         self._check_market_price_reference(order, portfolio, reasons)
         self._check_order_value(order, portfolio, reasons)
         self._check_position_concentration(order, portfolio, reasons)
@@ -163,18 +170,9 @@ class RiskGateway:
             )
             return
 
-        existing_value = 0.0
-        for pos in portfolio.positions:
-            if pos.instrument_key == order.instrument_key:
-                existing_value = pos.market_value
-                break
-
-        order_value = _estimate_order_value(order, portfolio)
-
-        if order.side.value == "BUY":
-            projected = existing_value + order_value
-        else:
-            projected = max(existing_value - order_value, 0.0)
+        projected_quantity = _projected_position_quantity(order, portfolio)
+        reference_price = _reference_price(order, portfolio)
+        projected = abs(projected_quantity) * reference_price
 
         pct = projected / equity
         if pct > self._limits.max_position_pct:
@@ -203,18 +201,24 @@ class RiskGateway:
     def _check_open_positions(
         self, order: Order, portfolio: PortfolioState, reasons: list[str]
     ) -> None:
-        if order.side.value != "BUY":
+        projected_quantity = _projected_position_quantity(order, portfolio)
+        current_quantity = _current_position_quantity(order, portfolio)
+        if projected_quantity == 0 or current_quantity != 0:
             return
 
-        existing_symbols = {
-            p.instrument_key for p in portfolio.positions if p.quantity > 0
+        is_new_long = order.side is Side.BUY
+        is_new_grouped_option_short = (
+            order.side is Side.SELL and order.option_contract is not None
+        )
+        if not is_new_long and not is_new_grouped_option_short:
+            return
+
+        existing_positions = {
+            p.position_key for p in portfolio.positions if p.quantity != 0
         }
-        if order.instrument_key in existing_symbols:
-            return
-
-        if len(existing_symbols) >= self._limits.max_open_positions:
+        if len(existing_positions) >= self._limits.max_open_positions:
             reasons.append(
-                f"Open positions {len(existing_symbols)} "
+                f"Open positions {len(existing_positions)} "
                 f"would exceed max {self._limits.max_open_positions}"
             )
 
@@ -229,6 +233,52 @@ class RiskGateway:
             f"Market order {order.symbol} has no price reference; "
             "provide limit_price or an existing marked position"
         )
+
+    def _check_option_contract_constraints(
+        self,
+        order: Order,
+        portfolio: PortfolioState,
+        current_date: date | None,
+        reasons: list[str],
+    ) -> None:
+        contract = order.option_contract
+        if contract is None:
+            self._check_unsupported_short(order, portfolio, reasons)
+            return
+
+        if order.quantity % contract.lot_size != 0:
+            reasons.append(
+                f"Option order quantity {order.quantity} must align to lot size {contract.lot_size}"
+            )
+
+        if current_date is not None and contract.expiry < current_date:
+            reasons.append(
+                f"Option contract {contract.contract_key} expired on {contract.expiry.isoformat()}"
+            )
+
+        if order.side is not Side.SELL:
+            return
+
+        projected_quantity = _projected_position_quantity(order, portfolio)
+        if projected_quantity >= 0:
+            return
+
+        if not order.position_group_id:
+            reasons.append("Opening short option positions requires position_group_id")
+        if current_date is not None and contract.expiry <= current_date:
+            reasons.append("Short option legs must be closed before expiry")
+
+    def _check_unsupported_short(
+        self,
+        order: Order,
+        portfolio: PortfolioState,
+        reasons: list[str],
+    ) -> None:
+        if order.side is not Side.SELL:
+            return
+        if _projected_position_quantity(order, portfolio) >= 0:
+            return
+        reasons.append(f"Short selling {order.symbol} is not supported by the execution gateway")
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
@@ -247,3 +297,25 @@ def _estimate_order_value(order: Order, portfolio: PortfolioState) -> float:
             return order.quantity * pos.current_price
 
     return 0.0
+
+
+def _current_position_quantity(order: Order, portfolio: PortfolioState) -> int:
+    for pos in portfolio.positions:
+        if pos.position_key == order.position_key:
+            return pos.quantity
+    return 0
+
+
+def _reference_price(order: Order, portfolio: PortfolioState) -> float:
+    if order.limit_price is not None:
+        return order.limit_price
+    for pos in portfolio.positions:
+        if pos.position_key == order.position_key:
+            return pos.current_price
+    return 0.0
+
+
+def _projected_position_quantity(order: Order, portfolio: PortfolioState) -> int:
+    current_quantity = _current_position_quantity(order, portfolio)
+    signed_delta = order.quantity if order.side is Side.BUY else -order.quantity
+    return current_quantity + signed_delta

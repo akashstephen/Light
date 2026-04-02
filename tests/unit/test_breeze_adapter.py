@@ -469,6 +469,93 @@ class TestPaperBroker:
             put.contract_key,
         }
 
+    def test_same_option_contract_positions_stay_separate_by_group(self) -> None:
+        broker = PaperBroker()
+        broker.connect({})
+        call = OptionContract(
+            underlying="NIFTY",
+            expiry=date(2025, 2, 27),
+            strike=23000.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+        broker.set_quote(
+            "NIFTY",
+            Exchange.NFO,
+            option_contract=call,
+            last=100.0,
+            bid=99.0,
+            ask=101.0,
+        )
+
+        for group_id in ("spread-a", "spread-b"):
+            broker.place_order(
+                BrokerOrder(
+                    symbol="NIFTY",
+                    exchange=Exchange.NFO,
+                    side=Side.BUY,
+                    order_type=OrderType.MARKET,
+                    product_type=ProductType.NRML,
+                    quantity=25,
+                    expiry=call.expiry,
+                    strike=call.strike,
+                    option_type=call.option_type,
+                    lot_size=call.lot_size,
+                    position_group_id=group_id,
+                )
+            )
+
+        positions = broker.get_positions()
+        assert len(positions) == 2
+        assert {position.position_group_id for position in positions} == {
+            "spread-a",
+            "spread-b",
+        }
+        assert all(position.instrument_key == call.contract_key for position in positions)
+
+    def test_grouped_short_option_can_open(self) -> None:
+        broker = PaperBroker()
+        broker.connect({})
+        call = OptionContract(
+            underlying="NIFTY",
+            expiry=date(2025, 2, 27),
+            strike=23000.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+        broker.set_quote(
+            "NIFTY",
+            Exchange.NFO,
+            option_contract=call,
+            last=100.0,
+            bid=99.0,
+            ask=101.0,
+        )
+
+        result = broker.place_order(
+            BrokerOrder(
+                symbol="NIFTY",
+                exchange=Exchange.NFO,
+                side=Side.SELL,
+                order_type=OrderType.MARKET,
+                product_type=ProductType.NRML,
+                quantity=25,
+                expiry=call.expiry,
+                strike=call.strike,
+                option_type=call.option_type,
+                lot_size=call.lot_size,
+                position_group_id="call-spread-1",
+            )
+        )
+
+        assert result.status == OrderStatus.FILLED
+        positions = broker.get_positions()
+        assert len(positions) == 1
+        assert positions[0].quantity == -25
+        assert positions[0].position_group_id == "call-spread-1"
+
     def test_cancel_order(self) -> None:
         broker = PaperBroker()
         broker.connect({})

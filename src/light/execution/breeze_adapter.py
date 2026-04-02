@@ -192,6 +192,9 @@ class BreezeAdapter:
             msg = f"Connection failed: {e}"
             raise BrokerConnectionError(msg) from e
 
+    def supports_position_groups(self) -> bool:
+        return False
+
     def place_order(self, order: BrokerOrder) -> BrokerOrder:
         """Submit order to Breeze. Returns updated BrokerOrder."""
         self._ensure_connected()

@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from light.core.types import (
     BrokerOrder,
+    BrokerPosition,
     CostBreakdown,
     Exchange,
     InstrumentType,
@@ -145,7 +146,7 @@ class ExecutionEngine:
             )
             return discrepancies
 
-        discrepancies = self._position_tracker.reconcile(broker_positions)
+        discrepancies = self._reconcile_broker_positions(broker_positions)
         self._record_audit_event(
             AuditDomain.RECONCILIATION,
             AuditEventType.RECONCILIATION_COMPLETED,
@@ -273,13 +274,23 @@ class ExecutionEngine:
             except Exception as exc:
                 discrepancies = (f"Broker reconciliation failed during recovery: {exc}",)
             else:
-                discrepancies = tuple(self._position_tracker.reconcile(broker_positions))
+                discrepancies = tuple(self._reconcile_broker_positions(broker_positions))
 
         return ExecutionRecoveryReport(
             recovered_orders=len(recovered_order_snapshots),
             recovered_fills=recovered_fills,
             recovered_risk_checks=recovered_risk_checks,
             discrepancies=discrepancies,
+        )
+
+    def _reconcile_broker_positions(
+        self,
+        broker_positions: list[BrokerPosition],
+    ) -> list[str]:
+        if self._broker.supports_position_groups():
+            return self._position_tracker.reconcile(broker_positions)
+        return self._position_tracker.reconcile_aggregated_by_instrument(
+            broker_positions,
         )
 
     # ── Private Helpers ────────────────────────────────────────────────
@@ -313,7 +324,11 @@ class ExecutionEngine:
 
         # 2. Risk check
         risk_order = self._prepare_risk_order(signal)
-        risk_result = self._risk_gateway.check_order(risk_order, portfolio)
+        risk_result = self._risk_gateway.check_order(
+            risk_order,
+            portfolio,
+            current_date=portfolio.date,
+        )
         self._record_audit_event(
             AuditDomain.RISK,
             AuditEventType.RISK_CHECK_COMPLETED,

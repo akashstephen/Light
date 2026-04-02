@@ -28,17 +28,29 @@ def _broker_pos(
     quantity: int,
     avg_price: float,
     *,
+    exchange: Exchange = Exchange.NSE,
+    product_type: ProductType = ProductType.CNC,
     last_price: float = 0.0,
     pnl: float = 0.0,
+    expiry: date | None = None,
+    strike: float | None = None,
+    option_type: OptionType | None = None,
+    lot_size: int = 1,
+    position_group_id: str = "",
 ) -> BrokerPosition:
     return BrokerPosition(
         symbol=symbol,
-        exchange=Exchange.NSE,
-        product_type=ProductType.CNC,
+        exchange=exchange,
+        product_type=product_type,
         quantity=quantity,
         avg_price=avg_price,
         last_price=last_price,
         pnl=pnl,
+        expiry=expiry,
+        strike=strike,
+        option_type=option_type,
+        lot_size=lot_size,
+        position_group_id=position_group_id,
     )
 
 
@@ -132,6 +144,50 @@ class TestFillValidation:
         tracker = PositionTracker()
         with pytest.raises(ExecutionError, match="Cannot sell"):
             tracker.apply_fill("NONEXIST", Side.SELL, 1, 100.0)
+
+    def test_grouped_option_short_open_is_allowed(self) -> None:
+        tracker = PositionTracker()
+        contract = OptionContract(
+            underlying="NIFTY",
+            expiry=date(2025, 2, 27),
+            strike=23000.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+
+        position = tracker.apply_fill(
+            "NIFTY",
+            Side.SELL,
+            25,
+            100.0,
+            option_contract=contract,
+            position_group_id="call-spread-1",
+        )
+
+        assert position.quantity == -25
+        assert position.position_group_id == "call-spread-1"
+        assert tracker.get_position("NIFTY", contract, "call-spread-1") == position
+
+    def test_ungrouped_option_short_open_is_rejected(self) -> None:
+        tracker = PositionTracker()
+        contract = OptionContract(
+            underlying="NIFTY",
+            expiry=date(2025, 2, 27),
+            strike=23000.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+
+        with pytest.raises(ExecutionError, match="requires position_group_id"):
+            tracker.apply_fill(
+                "NIFTY",
+                Side.SELL,
+                25,
+                100.0,
+                option_contract=contract,
+            )
 
 
 # ── Position Queries ────────────────────────────────────────────────────────
@@ -243,6 +299,134 @@ class TestReconciliation:
     def test_reconcile_empty_both(self) -> None:
         tracker = PositionTracker()
         assert tracker.reconcile([]) == []
+
+    def test_grouped_option_positions_reconcile_by_position_key(self) -> None:
+        tracker = PositionTracker()
+        contract = OptionContract(
+            underlying="NIFTY",
+            expiry=date(2025, 2, 27),
+            strike=23000.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+        tracker.apply_fill(
+            "NIFTY",
+            Side.BUY,
+            25,
+            100.0,
+            option_contract=contract,
+            position_group_id="spread-1",
+        )
+        tracker.apply_fill(
+            "NIFTY",
+            Side.SELL,
+            25,
+            100.0,
+            option_contract=contract,
+            position_group_id="spread-2",
+        )
+
+        broker = [
+            _broker_pos(
+                "NIFTY",
+                25,
+                100.0,
+                exchange=Exchange.NFO,
+                product_type=ProductType.NRML,
+                expiry=contract.expiry,
+                strike=contract.strike,
+                option_type=contract.option_type,
+                lot_size=contract.lot_size,
+                position_group_id="spread-1",
+            ),
+            _broker_pos(
+                "NIFTY",
+                -25,
+                100.0,
+                exchange=Exchange.NFO,
+                product_type=ProductType.NRML,
+                expiry=contract.expiry,
+                strike=contract.strike,
+                option_type=contract.option_type,
+                lot_size=contract.lot_size,
+                position_group_id="spread-2",
+            ),
+        ]
+
+        assert tracker.reconcile(broker) == []
+
+    def test_live_reconcile_aggregates_offsetting_groups_by_instrument(self) -> None:
+        tracker = PositionTracker()
+        contract = OptionContract(
+            underlying="NIFTY",
+            expiry=date(2025, 2, 27),
+            strike=23000.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+        tracker.apply_fill(
+            "NIFTY",
+            Side.BUY,
+            25,
+            100.0,
+            option_contract=contract,
+            position_group_id="spread-1",
+        )
+        tracker.apply_fill(
+            "NIFTY",
+            Side.SELL,
+            25,
+            120.0,
+            option_contract=contract,
+            position_group_id="spread-2",
+        )
+
+        assert tracker.reconcile_aggregated_by_instrument([]) == []
+
+    def test_live_reconcile_skips_avg_check_for_offsetting_groups(self) -> None:
+        tracker = PositionTracker()
+        contract = OptionContract(
+            underlying="NIFTY",
+            expiry=date(2025, 2, 27),
+            strike=23000.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+        tracker.apply_fill(
+            "NIFTY",
+            Side.BUY,
+            25,
+            100.0,
+            option_contract=contract,
+            position_group_id="spread-1",
+        )
+        tracker.apply_fill(
+            "NIFTY",
+            Side.SELL,
+            10,
+            120.0,
+            option_contract=contract,
+            position_group_id="spread-2",
+        )
+
+        broker = [
+            _broker_pos(
+                "NIFTY",
+                15,
+                999.0,
+                exchange=Exchange.NFO,
+                product_type=ProductType.NRML,
+                expiry=contract.expiry,
+                strike=contract.strike,
+                option_type=contract.option_type,
+                lot_size=contract.lot_size,
+            )
+        ]
+
+        assert tracker.reconcile_aggregated_by_instrument(broker) == []
 
 
 # ── Flatten All ─────────────────────────────────────────────────────────────

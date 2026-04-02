@@ -14,10 +14,12 @@ from light.core.types import (
     BrokerOrder,
     BrokerPosition,
     Exchange,
+    OptionContract,
     OrderStatus,
     OrderType,
     ProductType,
     Side,
+    make_instrument_key,
 )
 
 
@@ -27,6 +29,7 @@ class _PaperQuote:
 
     symbol: str
     exchange: Exchange
+    option_contract: OptionContract | None
     last: float
     bid: float
     ask: float
@@ -114,7 +117,7 @@ class PaperBroker:
         positions: list[BrokerPosition] = []
         for position in self._ledger.get_all_positions():
             exchange, product_type = self._position_meta.get(
-                position.symbol,
+                position.instrument_key,
                 (Exchange.NSE, ProductType.CNC),
             )
             positions.append(
@@ -126,6 +129,26 @@ class PaperBroker:
                     avg_price=position.avg_price,
                     last_price=position.current_price,
                     pnl=position.unrealized_pnl,
+                    expiry=(
+                        position.option_contract.expiry
+                        if position.option_contract is not None
+                        else None
+                    ),
+                    strike=(
+                        position.option_contract.strike
+                        if position.option_contract is not None
+                        else None
+                    ),
+                    option_type=(
+                        position.option_contract.option_type
+                        if position.option_contract is not None
+                        else None
+                    ),
+                    lot_size=(
+                        position.option_contract.lot_size
+                        if position.option_contract is not None
+                        else 1
+                    ),
                 )
             )
         return positions
@@ -140,15 +163,24 @@ class PaperBroker:
         result.broker_order_id = broker_order_id
         return result
 
-    def get_quote(self, symbol: str, exchange: str) -> dict[str, Any]:
+    def get_quote(
+        self,
+        symbol: str,
+        exchange: str,
+        option_contract: OptionContract | None = None,
+    ) -> dict[str, Any]:
         if not self._connected:
             msg = "Not connected"
             raise BrokerConnectionError(msg)
-        quote = self._lookup_quote(symbol, self._coerce_exchange(exchange))
+        quote = self._lookup_quote(
+            symbol,
+            self._coerce_exchange(exchange),
+            option_contract,
+        )
         if quote is None:
             msg = f"No quote available for {symbol} on {exchange}"
             raise LookupError(msg)
-        return {
+        payload = {
             "symbol": quote.symbol,
             "exchange": quote.exchange.value,
             "last": quote.last,
@@ -156,6 +188,15 @@ class PaperBroker:
             "ask": quote.ask,
             "timestamp": quote.timestamp,
         }
+        if quote.option_contract is not None:
+            payload.update(
+                {
+                    "expiry_date": quote.option_contract.expiry.isoformat(),
+                    "strike_price": quote.option_contract.strike,
+                    "right": quote.option_contract.option_type.value,
+                }
+            )
+        return payload
 
     def subscribe_quotes(self, symbols: list[str], callback: Any) -> None:
         if not self._connected:
@@ -175,6 +216,7 @@ class PaperBroker:
         symbol: str,
         exchange: Exchange,
         *,
+        option_contract: OptionContract | None = None,
         last: float,
         bid: float | None = None,
         ask: float | None = None,
@@ -194,25 +236,31 @@ class PaperBroker:
         quote = _PaperQuote(
             symbol=symbol,
             exchange=exchange,
+            option_contract=option_contract,
             last=last,
             bid=last if bid is None else bid,
             ask=last if ask is None else ask,
             timestamp=timestamp or datetime.now(UTC),
         )
-        self._quotes[self._key(symbol, exchange)] = quote
-        self._ledger.mark_prices({symbol: quote.last})
+        self._quotes[self._key(symbol, exchange, option_contract)] = quote
+        self._ledger.mark_prices(
+            {make_instrument_key(symbol, option_contract): quote.last}
+        )
 
     def set_available_quantity(
         self,
         symbol: str,
         exchange: Exchange,
         quantity: int,
+        option_contract: OptionContract | None = None,
     ) -> None:
         """Cap immediately available liquidity for partial-fill simulations."""
         if quantity < 0:
             msg = f"quantity must be non-negative, got {quantity}"
             raise ValueError(msg)
-        self._available_quantities[self._key(symbol, exchange)] = quantity
+        self._available_quantities[
+            self._key(symbol, exchange, option_contract)
+        ] = quantity
 
     def _apply_fill(self, order: BrokerOrder) -> None:
         try:
@@ -221,6 +269,7 @@ class PaperBroker:
                 order.side,
                 order.filled_quantity,
                 order.avg_fill_price,
+                option_contract=order.option_contract,
             )
         except AccountingError as exc:
             order.status = OrderStatus.REJECTED
@@ -233,10 +282,11 @@ class PaperBroker:
             return
 
         self._consume_available_quantity(order)
-        self._position_meta[order.symbol] = (order.exchange, order.product_type)
+        self._position_meta[order.instrument_key] = (order.exchange, order.product_type)
         self.set_quote(
             order.symbol,
             order.exchange,
+            option_contract=order.option_contract,
             last=order.avg_fill_price,
             bid=order.avg_fill_price,
             ask=order.avg_fill_price,
@@ -281,7 +331,7 @@ class PaperBroker:
         }
 
     def _resolve_fill_price(self, order: BrokerOrder) -> float | None:
-        quote = self._lookup_quote(order.symbol, order.exchange)
+        quote = self._lookup_quote(order.symbol, order.exchange, order.option_contract)
         if order.order_type in {OrderType.LIMIT, OrderType.SL}:
             if order.limit_price is None:
                 return None
@@ -298,13 +348,13 @@ class PaperBroker:
         if order.limit_price is not None:
             return order.limit_price
 
-        current_position = self._ledger.get_position(order.symbol)
+        current_position = self._ledger.get_position(order.symbol, order.option_contract)
         if current_position is not None:
             return current_position.current_price
         return None
 
     def _resolve_fill_quantity(self, order: BrokerOrder) -> int:
-        key = self._key(order.symbol, order.exchange)
+        key = self._key(order.symbol, order.exchange, order.option_contract)
         available = self._available_quantities.get(key)
         if available is None:
             return order.quantity
@@ -312,7 +362,7 @@ class PaperBroker:
         return min(order.quantity, available)
 
     def _consume_available_quantity(self, order: BrokerOrder) -> None:
-        key = self._key(order.symbol, order.exchange)
+        key = self._key(order.symbol, order.exchange, order.option_contract)
         available = self._available_quantities.get(key)
         if available is None:
             return
@@ -322,18 +372,20 @@ class PaperBroker:
         self,
         symbol: str,
         exchange: Exchange,
+        option_contract: OptionContract | None = None,
     ) -> _PaperQuote | None:
-        quote = self._quotes.get(self._key(symbol, exchange))
+        quote = self._quotes.get(self._key(symbol, exchange, option_contract))
         if quote is not None:
             return quote
 
-        current_position = self._ledger.get_position(symbol)
+        current_position = self._ledger.get_position(symbol, option_contract)
         if current_position is None:
             return None
 
         return _PaperQuote(
             symbol=symbol,
             exchange=exchange,
+            option_contract=option_contract or current_position.option_contract,
             last=current_position.current_price,
             bid=current_position.current_price,
             ask=current_position.current_price,
@@ -347,6 +399,11 @@ class PaperBroker:
         return Exchange(exchange)
 
     @classmethod
-    def _key(cls, symbol: str, exchange: Exchange | str) -> str:
+    def _key(
+        cls,
+        symbol: str,
+        exchange: Exchange | str,
+        option_contract: OptionContract | None = None,
+    ) -> str:
         exchange_value = cls._coerce_exchange(exchange).value
-        return f"{symbol}:{exchange_value}"
+        return f"{make_instrument_key(symbol, option_contract)}:{exchange_value}"

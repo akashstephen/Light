@@ -15,6 +15,7 @@ from light.core.types import (
     ExecutionMode,
     HypothesisStatus,
     InstrumentType,
+    OptionContract,
     OptionType,
     Order,
     OrderStatus,
@@ -205,6 +206,30 @@ class TestOrder:
         assert o.limit_price is None
         assert o.reason == ""
 
+    def test_option_order_uses_contract_instrument_key(self) -> None:
+        contract = OptionContract(
+            underlying="NIFTY",
+            expiry=datetime.date(2025, 2, 27),
+            strike=23000.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+        order = Order("NIFTY", Side.BUY, 50, option_contract=contract)
+        assert order.instrument_key == contract.contract_key
+
+    def test_option_order_rejects_non_lot_quantity(self) -> None:
+        contract = OptionContract(
+            underlying="NIFTY",
+            expiry=datetime.date(2025, 2, 27),
+            strike=23000.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+        with pytest.raises(ValueError, match="lot size"):
+            Order("NIFTY", Side.BUY, 30, option_contract=contract)
+
 
 class TestBacktestConfig:
     def test_defaults(self) -> None:
@@ -222,3 +247,24 @@ class TestTrade:
         assert sample_trade.symbol == "RELIANCE"
         assert sample_trade.price == 2500.0
         assert sample_trade.exchange == Exchange.NSE
+
+
+class TestOptionContract:
+    def test_contract_key_distinguishes_strikes(self) -> None:
+        near = OptionContract(
+            underlying="NIFTY",
+            expiry=datetime.date(2025, 2, 27),
+            strike=23000.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+        far = OptionContract(
+            underlying="NIFTY",
+            expiry=datetime.date(2025, 2, 27),
+            strike=23500.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+        assert near.contract_key != far.contract_key

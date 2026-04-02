@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 import pytest
 
 from light.core.errors import ExecutionError
 from light.core.types import (
     BrokerPosition,
     Exchange,
+    OptionContract,
+    OptionType,
     Order,
     OrderType,
     Position,
@@ -274,3 +278,18 @@ class TestFlattenAll:
         tracker.apply_fill("X", Side.BUY, 42, 100.0)
         orders = tracker.flatten_all()
         assert orders[0].quantity == 42
+
+    def test_flatten_preserves_option_contract_identity(self) -> None:
+        tracker = PositionTracker()
+        contract = OptionContract(
+            underlying="NIFTY",
+            expiry=date(2025, 2, 27),
+            strike=23000.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+        tracker.apply_fill("NIFTY", Side.BUY, 25, 100.0, option_contract=contract)
+
+        orders = tracker.flatten_all()
+        assert orders[0].option_contract == contract

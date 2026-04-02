@@ -21,12 +21,16 @@ from light.core.errors import BacktestError
 from light.core.types import (
     BacktestConfig,
     CostBreakdown,
+    Exchange,
     InstrumentType,
+    OptionContract,
+    OptionType,
     Order,
     PortfolioState,
     Side,
     Trade,
 )
+from light.costs.engine import CostEngine
 
 # ── Fakes ────────────────────────────────────────────────────────────────────
 
@@ -153,6 +157,37 @@ class DoNothingStrategy:
         return []
 
 
+class HoldToExpiryStrategy:
+    """Buy one option contract on the first bar and hold to expiry."""
+
+    def __init__(self, contract: OptionContract) -> None:
+        self._contract = contract
+        self._entered = False
+
+    @property
+    def strategy_id(self) -> str:
+        return "hold_to_expiry"
+
+    def on_data(
+        self,
+        current_date: date,
+        data: pd.DataFrame,
+        portfolio: PortfolioState,
+    ) -> list[Order]:
+        if self._entered:
+            return []
+        self._entered = True
+        return [
+            Order(
+                symbol=self._contract.underlying,
+                side=Side.BUY,
+                quantity=self._contract.lot_size,
+                strategy_id="hold_to_expiry",
+                option_contract=self._contract,
+            )
+        ]
+
+
 # ── Test Data ────────────────────────────────────────────────────────────────
 
 
@@ -202,6 +237,37 @@ def _default_config(
     )
 
 
+def _make_option_data(
+    contracts: list[OptionContract],
+    days: int = 4,
+    start_price: float = 100.0,
+) -> pd.DataFrame:
+    dates = pd.bdate_range("2023-01-02", periods=days)
+    records: list[dict[str, object]] = []
+    for offset, contract in enumerate(contracts):
+        price = start_price + offset * 20
+        for d in dates:
+            records.append(
+                {
+                    "symbol": contract.underlying,
+                    "underlying": contract.underlying,
+                    "date": d.date(),
+                    "expiry": contract.expiry,
+                    "strike": contract.strike,
+                    "option_type": contract.option_type.value,
+                    "exchange": contract.exchange.value,
+                    "lot_size": contract.lot_size,
+                    "open": price,
+                    "high": price + 5,
+                    "low": price - 5,
+                    "close": price + 2,
+                    "volume": 100_000,
+                }
+            )
+            price += 5
+    return pd.DataFrame(records)
+
+
 # ── Core Tests ───────────────────────────────────────────────────────────────
 
 
@@ -228,6 +294,562 @@ class TestBacktestEngineBasic:
         assert result.trades[0].symbol == "RELIANCE"
         assert result.trades[0].side == Side.BUY
         assert result.trades[0].quantity == 100
+
+
+class TestOptionsBacktest:
+    def test_option_trade_records_preserve_contract_identity(self) -> None:
+        contract = OptionContract(
+            underlying="NIFTY",
+            expiry=date(2023, 1, 26),
+            strike=18000.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+
+        class SingleOptionStrategy:
+            def __init__(self) -> None:
+                self._day = 0
+
+            @property
+            def strategy_id(self) -> str:
+                return "single_option"
+
+            def on_data(
+                self,
+                current_date: date,
+                data: pd.DataFrame,
+                portfolio: PortfolioState,
+            ) -> list[Order]:
+                self._day += 1
+                if self._day == 1:
+                    return [Order("NIFTY", Side.BUY, 25, option_contract=contract)]
+                if self._day == 3:
+                    return [Order("NIFTY", Side.SELL, 25, option_contract=contract)]
+                return []
+
+        engine = BacktestEngine(_default_config(days=4), FakeCostEngine())
+        result = engine.run(SingleOptionStrategy(), _make_option_data([contract], days=4))
+
+        assert [trade.option_contract for trade in result.trades] == [contract, contract]
+        assert all(trade.instrument_key == contract.contract_key for trade in result.trades)
+
+    def test_multiple_option_contracts_same_underlying_fill_independently(self) -> None:
+        near = OptionContract(
+            underlying="NIFTY",
+            expiry=date(2023, 1, 26),
+            strike=18000.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+        far = OptionContract(
+            underlying="NIFTY",
+            expiry=date(2023, 1, 26),
+            strike=18200.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+
+        class MultiContractStrategy:
+            def __init__(self) -> None:
+                self._day = 0
+
+            @property
+            def strategy_id(self) -> str:
+                return "multi_option"
+
+            def on_data(
+                self,
+                current_date: date,
+                data: pd.DataFrame,
+                portfolio: PortfolioState,
+            ) -> list[Order]:
+                self._day += 1
+                if self._day == 1:
+                    return [
+                        Order("NIFTY", Side.BUY, 25, option_contract=near),
+                        Order("NIFTY", Side.BUY, 25, option_contract=far),
+                    ]
+                if self._day == 3:
+                    return [
+                        Order("NIFTY", Side.SELL, 25, option_contract=near),
+                        Order("NIFTY", Side.SELL, 25, option_contract=far),
+                    ]
+                return []
+
+        engine = BacktestEngine(_default_config(days=4), FakeCostEngine())
+        result = engine.run(
+            MultiContractStrategy(),
+            _make_option_data([near, far], days=4),
+        )
+
+        assert len(result.trades) == 4
+        assert {trade.instrument_key for trade in result.trades} == {
+            near.contract_key,
+            far.contract_key,
+        }
+
+    def test_single_leg_options_mark_to_market_and_trade_accounting(self) -> None:
+        contract = OptionContract(
+            underlying="NIFTY",
+            expiry=date(2023, 1, 26),
+            strike=18000.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+
+        class SingleLegRoundTripStrategy:
+            def __init__(self) -> None:
+                self._day = 0
+
+            @property
+            def strategy_id(self) -> str:
+                return "single_leg_round_trip"
+
+            def on_data(
+                self,
+                current_date: date,
+                data: pd.DataFrame,
+                portfolio: PortfolioState,
+            ) -> list[Order]:
+                self._day += 1
+                if self._day == 1:
+                    return [Order("NIFTY", Side.BUY, 25, option_contract=contract)]
+                if self._day == 3:
+                    return [Order("NIFTY", Side.SELL, 25, option_contract=contract)]
+                return []
+
+        engine = BacktestEngine(_default_config(days=4), FakeCostEngine())
+        result = engine.run(
+            SingleLegRoundTripStrategy(),
+            _make_option_data([contract], days=4),
+        )
+
+        assert [trade.price for trade in result.trades] == pytest.approx([105.0, 115.0])
+        assert [trade.cost.total for trade in result.trades] == pytest.approx([5.24, 5.76])
+        assert [equity for _, equity in result.equity_curve] == pytest.approx(
+            [1_000_000.0, 1_000_044.76, 1_000_169.76, 1_000_239.0]
+        )
+        assert result.metrics.total_costs == pytest.approx(11.0)
+        assert result.metrics.avg_trade_pnl == pytest.approx(239.0)
+
+    def test_short_call_spread_round_trip_preserves_group_identity(self) -> None:
+        short_contract = OptionContract(
+            underlying="NIFTY",
+            expiry=date(2023, 1, 26),
+            strike=18000.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+        long_contract = OptionContract(
+            underlying="NIFTY",
+            expiry=date(2023, 1, 26),
+            strike=18200.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+        dates = pd.bdate_range("2023-01-02", periods=4)
+        data = pd.DataFrame(
+            [
+                {
+                    "symbol": "NIFTY",
+                    "underlying": "NIFTY",
+                    "date": dates[0].date(),
+                    "expiry": short_contract.expiry,
+                    "strike": short_contract.strike,
+                    "option_type": "CE",
+                    "exchange": "NFO",
+                    "lot_size": 25,
+                    "open": 95.0,
+                    "high": 98.0,
+                    "low": 92.0,
+                    "close": 95.0,
+                    "volume": 100_000,
+                },
+                {
+                    "symbol": "NIFTY",
+                    "underlying": "NIFTY",
+                    "date": dates[1].date(),
+                    "expiry": short_contract.expiry,
+                    "strike": short_contract.strike,
+                    "option_type": "CE",
+                    "exchange": "NFO",
+                    "lot_size": 25,
+                    "open": 100.0,
+                    "high": 108.0,
+                    "low": 99.0,
+                    "close": 105.0,
+                    "volume": 100_000,
+                },
+                {
+                    "symbol": "NIFTY",
+                    "underlying": "NIFTY",
+                    "date": dates[2].date(),
+                    "expiry": short_contract.expiry,
+                    "strike": short_contract.strike,
+                    "option_type": "CE",
+                    "exchange": "NFO",
+                    "lot_size": 25,
+                    "open": 90.0,
+                    "high": 92.0,
+                    "low": 84.0,
+                    "close": 85.0,
+                    "volume": 100_000,
+                },
+                {
+                    "symbol": "NIFTY",
+                    "underlying": "NIFTY",
+                    "date": dates[3].date(),
+                    "expiry": short_contract.expiry,
+                    "strike": short_contract.strike,
+                    "option_type": "CE",
+                    "exchange": "NFO",
+                    "lot_size": 25,
+                    "open": 70.0,
+                    "high": 78.0,
+                    "low": 68.0,
+                    "close": 75.0,
+                    "volume": 100_000,
+                },
+                {
+                    "symbol": "NIFTY",
+                    "underlying": "NIFTY",
+                    "date": dates[0].date(),
+                    "expiry": long_contract.expiry,
+                    "strike": long_contract.strike,
+                    "option_type": "CE",
+                    "exchange": "NFO",
+                    "lot_size": 25,
+                    "open": 45.0,
+                    "high": 48.0,
+                    "low": 42.0,
+                    "close": 45.0,
+                    "volume": 100_000,
+                },
+                {
+                    "symbol": "NIFTY",
+                    "underlying": "NIFTY",
+                    "date": dates[1].date(),
+                    "expiry": long_contract.expiry,
+                    "strike": long_contract.strike,
+                    "option_type": "CE",
+                    "exchange": "NFO",
+                    "lot_size": 25,
+                    "open": 50.0,
+                    "high": 55.0,
+                    "low": 49.0,
+                    "close": 52.0,
+                    "volume": 100_000,
+                },
+                {
+                    "symbol": "NIFTY",
+                    "underlying": "NIFTY",
+                    "date": dates[2].date(),
+                    "expiry": long_contract.expiry,
+                    "strike": long_contract.strike,
+                    "option_type": "CE",
+                    "exchange": "NFO",
+                    "lot_size": 25,
+                    "open": 40.0,
+                    "high": 42.0,
+                    "low": 34.0,
+                    "close": 35.0,
+                    "volume": 100_000,
+                },
+                {
+                    "symbol": "NIFTY",
+                    "underlying": "NIFTY",
+                    "date": dates[3].date(),
+                    "expiry": long_contract.expiry,
+                    "strike": long_contract.strike,
+                    "option_type": "CE",
+                    "exchange": "NFO",
+                    "lot_size": 25,
+                    "open": 30.0,
+                    "high": 33.0,
+                    "low": 28.0,
+                    "close": 32.0,
+                    "volume": 100_000,
+                },
+            ]
+        )
+
+        class ShortCallSpreadStrategy:
+            def __init__(self) -> None:
+                self._day = 0
+
+            @property
+            def strategy_id(self) -> str:
+                return "short_call_spread"
+
+            def on_data(
+                self,
+                current_date: date,
+                data: pd.DataFrame,
+                portfolio: PortfolioState,
+            ) -> list[Order]:
+                self._day += 1
+                if self._day == 1:
+                    return [
+                        Order(
+                            "NIFTY",
+                            Side.SELL,
+                            25,
+                            option_contract=short_contract,
+                            position_group_id="call-spread-1",
+                        ),
+                        Order(
+                            "NIFTY",
+                            Side.BUY,
+                            25,
+                            option_contract=long_contract,
+                            position_group_id="call-spread-1",
+                        ),
+                    ]
+                if self._day == 3:
+                    return [
+                        Order(
+                            "NIFTY",
+                            Side.BUY,
+                            25,
+                            option_contract=short_contract,
+                            position_group_id="call-spread-1",
+                        ),
+                        Order(
+                            "NIFTY",
+                            Side.SELL,
+                            25,
+                            option_contract=long_contract,
+                            position_group_id="call-spread-1",
+                        ),
+                    ]
+                return []
+
+        engine = BacktestEngine(_default_config(days=4), FakeCostEngine())
+        result = engine.run(ShortCallSpreadStrategy(), data)
+
+        assert len(result.trades) == 4
+        assert all(trade.position_group_id == "call-spread-1" for trade in result.trades)
+        assert [trade.side for trade in result.trades] == [
+            Side.SELL,
+            Side.BUY,
+            Side.BUY,
+            Side.SELL,
+        ]
+        assert result.metrics.total_costs == pytest.approx(12.5)
+        assert result.metrics.avg_trade_pnl == pytest.approx(118.75)
+        assert result.equity_curve[-1][1] == pytest.approx(1_000_237.5)
+
+
+class TestOptionExpiryLifecycle:
+    def test_nifty_option_auto_settles_to_intrinsic_on_expiry(self) -> None:
+        dates = pd.bdate_range("2023-01-02", periods=4)
+        expiry = dates[-1].date()
+        contract = OptionContract(
+            underlying="NIFTY",
+            expiry=expiry,
+            strike=18000.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+        data = pd.DataFrame(
+            [
+                {
+                    "symbol": "NIFTY",
+                    "underlying": "NIFTY",
+                    "date": dates[0].date(),
+                    "expiry": expiry,
+                    "strike": contract.strike,
+                    "option_type": "CE",
+                    "exchange": "NFO",
+                    "lot_size": 25,
+                    "open": 20.0,
+                    "high": 23.0,
+                    "low": 18.0,
+                    "close": 22.0,
+                    "volume": 100_000,
+                    "underlying_close": 17980.0,
+                },
+                {
+                    "symbol": "NIFTY",
+                    "underlying": "NIFTY",
+                    "date": dates[1].date(),
+                    "expiry": expiry,
+                    "strike": contract.strike,
+                    "option_type": "CE",
+                    "exchange": "NFO",
+                    "lot_size": 25,
+                    "open": 25.0,
+                    "high": 28.0,
+                    "low": 24.0,
+                    "close": 27.0,
+                    "volume": 100_000,
+                    "underlying_close": 18010.0,
+                },
+                {
+                    "symbol": "NIFTY",
+                    "underlying": "NIFTY",
+                    "date": dates[2].date(),
+                    "expiry": expiry,
+                    "strike": contract.strike,
+                    "option_type": "CE",
+                    "exchange": "NFO",
+                    "lot_size": 25,
+                    "open": 40.0,
+                    "high": 43.0,
+                    "low": 39.0,
+                    "close": 42.0,
+                    "volume": 100_000,
+                    "underlying_close": 18040.0,
+                },
+                {
+                    "symbol": "NIFTY",
+                    "underlying": "NIFTY",
+                    "date": dates[3].date(),
+                    "expiry": expiry,
+                    "strike": contract.strike,
+                    "option_type": "CE",
+                    "exchange": "NFO",
+                    "lot_size": 25,
+                    "open": 50.0,
+                    "high": 51.0,
+                    "low": 49.0,
+                    "close": 50.0,
+                    "volume": 100_000,
+                    "underlying_close": 18050.0,
+                },
+            ]
+        )
+
+        engine = BacktestEngine(_default_config(days=4), CostEngine())
+        result = engine.run(HoldToExpiryStrategy(contract), data)
+
+        assert [trade.side for trade in result.trades] == [Side.BUY, Side.SELL]
+        assert [trade.cost.total for trade in result.trades] == pytest.approx([0.50, 1.56])
+        settlement_trade = result.trades[-1]
+        assert settlement_trade.trade_date == expiry
+        assert settlement_trade.reason == "expiry_cash_settlement"
+        assert settlement_trade.price == pytest.approx(50.0)
+        assert settlement_trade.cost.brokerage == pytest.approx(0.0)
+        assert settlement_trade.cost.stt == pytest.approx(1.56)
+        assert settlement_trade.cost.total == pytest.approx(1.56)
+        assert result.metrics.total_costs == pytest.approx(2.06)
+        assert result.equity_curve[-1][1] == pytest.approx(1_000_622.94)
+        assert engine._ledger.get_position("NIFTY", contract) is None
+
+    def test_nifty_option_expiry_falls_back_to_expiry_close_when_needed(self) -> None:
+        dates = pd.bdate_range("2023-01-02", periods=4)
+        contract = OptionContract(
+            underlying="NIFTY",
+            expiry=dates[-1].date(),
+            strike=18000.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+
+        engine = BacktestEngine(_default_config(days=4), FakeCostEngine())
+        result = engine.run(HoldToExpiryStrategy(contract), _make_option_data([contract], days=4))
+
+        assert [trade.side for trade in result.trades] == [Side.BUY, Side.SELL]
+        settlement_trade = result.trades[-1]
+        assert settlement_trade.reason == "expiry_close_fallback"
+        assert settlement_trade.price == pytest.approx(117.0)
+        assert settlement_trade.cost.total == pytest.approx(5.86)
+        assert result.equity_curve[-1][1] == pytest.approx(1_000_288.90)
+        assert engine._ledger.get_position("NIFTY", contract) is None
+
+    def test_missing_expiry_data_raises_instead_of_leaving_position_hanging(self) -> None:
+        contract = OptionContract(
+            underlying="NIFTY",
+            expiry=date(2023, 1, 4),
+            strike=18000.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+        data = pd.concat(
+            [
+                _make_option_data([contract], days=2),
+                _make_data(symbols=["RELIANCE"], days=4),
+            ],
+            ignore_index=True,
+            sort=False,
+        )
+
+        engine = BacktestEngine(_default_config(days=4), FakeCostEngine())
+        with pytest.raises(BacktestError, match="Cannot settle expired NIFTY option"):
+            engine.run(HoldToExpiryStrategy(contract), data)
+
+    def test_short_option_must_be_closed_before_expiry(self) -> None:
+        dates = pd.bdate_range("2023-01-02", periods=4)
+        contract = OptionContract(
+            underlying="NIFTY",
+            expiry=dates[-1].date(),
+            strike=18000.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+
+        class ShortToExpiryStrategy:
+            def __init__(self) -> None:
+                self._entered = False
+
+            @property
+            def strategy_id(self) -> str:
+                return "short_to_expiry"
+
+            def on_data(
+                self,
+                current_date: date,
+                data: pd.DataFrame,
+                portfolio: PortfolioState,
+            ) -> list[Order]:
+                if self._entered:
+                    return []
+                self._entered = True
+                return [
+                    Order(
+                        symbol="NIFTY",
+                        side=Side.SELL,
+                        quantity=25,
+                        strategy_id="short_to_expiry",
+                        option_contract=contract,
+                        position_group_id="expiry-short",
+                    )
+                ]
+
+        engine = BacktestEngine(_default_config(days=4), FakeCostEngine())
+        with pytest.raises(
+            BacktestError,
+            match="Short option expiry settlement is not yet modeled",
+        ):
+            engine.run(ShortToExpiryStrategy(), _make_option_data([contract], days=4))
+
+    def test_non_nifty_option_expiry_scope_is_unchanged(self) -> None:
+        dates = pd.bdate_range("2023-01-02", periods=4)
+        contract = OptionContract(
+            underlying="BANKNIFTY",
+            expiry=dates[-1].date(),
+            strike=42000.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=15,
+        )
+
+        engine = BacktestEngine(_default_config(days=4), FakeCostEngine())
+        result = engine.run(HoldToExpiryStrategy(contract), _make_option_data([contract], days=4))
+
+        assert len(result.trades) == 1
+        assert result.trades[0].side == Side.BUY
+        assert engine._ledger.get_position("BANKNIFTY", contract) is not None
 
 
 class TestNextBarExecution:

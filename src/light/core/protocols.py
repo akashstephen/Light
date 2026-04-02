@@ -19,6 +19,7 @@ if TYPE_CHECKING:
         BrokerPosition,
         CostBreakdown,
         IngestionResult,
+        OptionContract,
         Order,
         PortfolioState,
         QCReport,
@@ -43,6 +44,23 @@ class DataStoreProtocol(Protocol):
     ) -> pd.DataFrame: ...
 
     def available_symbols(self, as_of: date | None = None) -> list[str]: ...
+
+    def get_options_chain(
+        self,
+        underlying: str,
+        start_date: date,
+        end_date: date,
+        *,
+        expiry: date | None = None,
+        option_type: str | None = None,
+    ) -> pd.DataFrame: ...
+
+    def list_options_expiries(
+        self,
+        underlying: str,
+        start_date: date,
+        end_date: date,
+    ) -> list[date]: ...
 
 
 @runtime_checkable
@@ -159,7 +177,12 @@ class BrokerInterfaceProtocol(Protocol):
 
     def get_order_status(self, broker_order_id: str) -> BrokerOrder: ...
 
-    def get_quote(self, symbol: str, exchange: str) -> dict[str, Any]: ...
+    def get_quote(
+        self,
+        symbol: str,
+        exchange: str,
+        option_contract: OptionContract | None = None,
+    ) -> dict[str, Any]: ...
 
     def subscribe_quotes(
         self,

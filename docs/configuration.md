@@ -52,11 +52,41 @@ data/
 ├── clean/
 │   ├── ohlcv/equity/       # {YYYY}.parquet — daily OHLCV
 │   ├── futures/{underlying}/ # Futures data
-│   ├── options/{underlying}/ # Options data
+│   ├── options/{underlying_slug}/ # Options data
 │   ├── vix/                # India VIX daily
 │   └── universes/          # PIT universe history + legacy change logs
 └── light.duckdb            # DuckDB database
 ```
+
+Canonical instrument registries live under `config/instruments/`, including
+`symbol_master.json` for equities and `options_master.json` for listed options.
+
+## Breeze Credentials
+
+Breeze collectors load credentials from:
+
+1. `BREEZE_API_KEY`, `BREEZE_API_SECRET`, and `BREEZE_SESSION_TOKEN` (preferred) or fallback `BREEZE_API_SESSION` in the environment
+2. `BREEZE_ENV_FILE` if it points at a `KEY=value` file
+3. `~/.config/light/breeze.env`
+4. `/etc/light/breeze.env`
+
+For local or VM setup, prefer:
+
+```bash
+scripts/setup_breeze_credentials.sh
+```
+
+That writes a non-repo credential file with `0600` permissions so Breeze keys
+can be installed directly on the machine without being checked in.
+`BREEZE_SESSION_TOKEN` should be the `Success.session_token` value returned by
+the Breeze `customerdetails` HTTP response. That durable token is the preferred
+choice for unattended Light jobs. `BREEZE_API_SESSION` is the login redirect
+token that Light can exchange on startup via `generate_session(...)`, but it is
+best treated as a fallback when you have not yet captured the durable session
+token.
+The loader also accepts shell-quoted values written by
+`scripts/setup_breeze_credentials.sh`, and process environment values still
+override whichever env file was loaded first.
 
 ## Backtest Settings
 
@@ -126,8 +156,9 @@ sebi_fee_pct = 0.0001
 [costs.options]
 brokerage_pct = 0.03
 stt_buy_pct = 0.0
-stt_sell_pct = 0.0625
-exchange_txn_pct = 0.0468
+stt_sell_pct = 0.1
+stt_exercise_pct = 0.125
+exchange_txn_pct = 0.03503
 gst_pct = 18.0
 stamp_duty_buy_pct = 0.003
 sebi_fee_pct = 0.0001
@@ -139,8 +170,9 @@ sebi_fee_pct = 0.0001
 |-----------|:-:|:-:|:-:|:-:|
 | Brokerage | 0.03% | 0.03% | 0.03% | 0.03% |
 | STT Buy | 0.10% | — | — | — |
-| STT Sell | 0.10% | 0.025% | 0.0125% | 0.0625% |
-| Exchange Txn | 0.00345% | 0.00345% | 0.00173% | 0.0468% |
+| STT Sell | 0.10% | 0.025% | 0.0125% | 0.10% |
+| STT Exercise | — | — | — | 0.125% |
+| Exchange Txn | 0.00345% | 0.00345% | 0.00173% | 0.03503% |
 | GST | 18%* | 18%* | 18%* | 18%* |
 | Stamp Duty Buy | 0.015% | 0.003% | 0.002% | 0.003% |
 | SEBI Fee | 0.0001% | 0.0001% | 0.0001% | 0.0001% |
@@ -150,9 +182,10 @@ sebi_fee_pct = 0.0001
 ### Important Cost Rules
 
 1. **STT** — Rates differ by instrument AND by side (buy vs sell)
-2. **GST** — Computed on `(brokerage + exchange_txn_fee)`, not on turnover
-3. **Stamp Duty** — Buy-side only; sell-side is always ₹0
-4. **SEBI Fee** — Flat 0.0001% on all trades regardless of type
+2. **Options expiry** — ITM options held through expiry use `stt_exercise_pct` on settlement value rather than ordinary sell-side premium STT
+3. **GST** — Computed on `(brokerage + exchange_txn_fee)`, not on turnover
+4. **Stamp Duty** — Buy-side only; sell-side is always ₹0
+5. **SEBI Fee** — Flat 0.0001% on all trades regardless of type
 
 ## Risk Management
 
@@ -216,6 +249,14 @@ default_slippage_bps = 0       # Zero slippage for determinism
 |----------|---------|
 | `LIGHT_TELEGRAM_BOT_TOKEN` | Telegram bot API token |
 | `LIGHT_TELEGRAM_CHAT_ID` | Telegram chat/group ID for alerts |
-| `BREEZE_API_KEY` | ICICI Breeze API key |
-| `BREEZE_API_SECRET` | ICICI Breeze API secret |
-| `BREEZE_SESSION_TOKEN` | ICICI Breeze session token |
+| `BREEZE_API_KEY` | ICICI Breeze API key, used by Breeze historical ingestion and live broker connectivity |
+| `BREEZE_API_SECRET` | ICICI Breeze API secret, used with session generation |
+| `BREEZE_SESSION_TOKEN` | ICICI Breeze `Success.session_token` from `customerdetails`; preferred for unattended jobs because Light can seed the SDK session directly |
+| `BREEZE_API_SESSION` | ICICI Breeze login redirect `API_Session`; Light can exchange it via `generate_session(...)`, but it is less durable than `BREEZE_SESSION_TOKEN` |
+
+For VM-side historical collection, prefer `~/.config/light/breeze.env` for
+interactive or user-owned jobs, or a root-managed `/etc/light/breeze.env` for
+systemd/cron-style automation, then run `scripts/run_breeze_history_job.sh`,
+`scripts/run_breeze_options_job.sh`, or the equivalent `uv run --extra broker
+python -m ...` module directly.
+Process environment values override the env-file values when both are present.

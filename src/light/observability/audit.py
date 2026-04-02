@@ -14,12 +14,16 @@ from typing import TYPE_CHECKING, Any
 from light.core.types import (
     BrokerOrder,
     Exchange,
+    OptionContract,
     OptionType,
     Order,
     OrderStatus,
     OrderType,
     ProductType,
     Side,
+    coerce_date,
+    coerce_exchange,
+    coerce_option_type,
 )
 
 if TYPE_CHECKING:
@@ -155,6 +159,8 @@ def serialize_order(order: Order) -> dict[str, Any]:
         "limit_price": order.limit_price,
         "reason": order.reason,
         "strategy_id": order.strategy_id,
+        "position_group_id": order.position_group_id,
+        "option_contract": serialize_option_contract(order.option_contract),
     }
 
 
@@ -168,6 +174,8 @@ def deserialize_order(payload: dict[str, Any]) -> Order:
         limit_price=_optional_float(payload.get("limit_price")),
         reason=str(payload.get("reason", "")),
         strategy_id=str(payload.get("strategy_id", "")),
+        position_group_id=str(payload.get("position_group_id", "")),
+        option_contract=deserialize_option_contract(payload.get("option_contract")),
     )
 
 
@@ -190,11 +198,13 @@ def serialize_broker_order(order: BrokerOrder) -> dict[str, Any]:
         "idempotency_key": order.idempotency_key,
         "strategy_id": order.strategy_id,
         "metadata": dict(order.metadata),
+        "position_group_id": order.position_group_id,
         "expiry": order.expiry.isoformat() if order.expiry is not None else None,
         "strike": order.strike,
         "option_type": (
             order.option_type.name if order.option_type is not None else None
         ),
+        "lot_size": order.lot_size,
         "created_at": (
             _ensure_utc(order.created_at).isoformat()
             if order.created_at is not None
@@ -235,6 +245,7 @@ def deserialize_broker_order(payload: dict[str, Any]) -> BrokerOrder:
         idempotency_key=str(payload.get("idempotency_key", "")),
         strategy_id=str(payload.get("strategy_id", "")),
         metadata={str(key): str(value) for key, value in dict(metadata).items()},
+        position_group_id=str(payload.get("position_group_id", "")),
         expiry=(
             date.fromisoformat(str(payload["expiry"]))
             if payload.get("expiry")
@@ -246,9 +257,49 @@ def deserialize_broker_order(payload: dict[str, Any]) -> BrokerOrder:
             if payload.get("option_type")
             else None
         ),
+        lot_size=int(payload.get("lot_size", 1)),
         created_at=_optional_datetime(payload.get("created_at")),
         submitted_at=_optional_datetime(payload.get("submitted_at")),
         filled_at=_optional_datetime(payload.get("filled_at")),
+    )
+
+
+def serialize_option_contract(contract: OptionContract | None) -> dict[str, Any] | None:
+    """Convert an option contract identity into JSON-safe primitives."""
+    if contract is None:
+        return None
+    return {
+        "underlying": contract.underlying,
+        "expiry": contract.expiry.isoformat(),
+        "strike": contract.strike,
+        "option_type": contract.option_type.name,
+        "exchange": contract.exchange.name,
+        "lot_size": contract.lot_size,
+    }
+
+
+def deserialize_option_contract(payload: Any) -> OptionContract | None:
+    """Rebuild an :class:`OptionContract` from a JSON-safe payload."""
+    if payload is None:
+        return None
+    if not isinstance(payload, dict):
+        raise ValueError("option_contract payload must be a dict or None")
+
+    underlying = str(payload.get("underlying", "")).strip()
+    expiry = coerce_date(payload.get("expiry"))
+    option_type = coerce_option_type(payload.get("option_type"))
+    exchange = coerce_exchange(payload.get("exchange")) or Exchange.NFO
+    strike = _optional_float(payload.get("strike"))
+    lot_size = int(payload.get("lot_size", 1))
+    if not underlying or expiry is None or option_type is None or strike is None:
+        return None
+    return OptionContract(
+        underlying=underlying,
+        expiry=expiry,
+        strike=strike,
+        option_type=option_type,
+        exchange=exchange,
+        lot_size=lot_size,
     )
 
 
@@ -332,7 +383,9 @@ __all__ = [
     "AuditEventType",
     "DurableAuditLog",
     "deserialize_broker_order",
+    "deserialize_option_contract",
     "deserialize_order",
     "serialize_broker_order",
+    "serialize_option_contract",
     "serialize_order",
 ]

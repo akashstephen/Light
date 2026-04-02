@@ -83,6 +83,24 @@ class TestSTTRules:
         assert engine.compute_costs(buy).stt == 0.0
         assert engine.compute_costs(sell).stt > 0
 
+    def test_options_exercise_uses_dedicated_stt_only(self, engine: CostEngine) -> None:
+        exercise = Trade(
+            "NIFTY",
+            Side.SELL,
+            25,
+            50.0,
+            InstrumentType.OPTIONS,
+            is_exercise=True,
+        )
+        result = engine.compute_costs(exercise)
+
+        assert result.brokerage == 0.0
+        assert result.exchange_txn_fee == 0.0
+        assert result.gst == 0.0
+        assert result.stamp_duty == 0.0
+        assert result.sebi_fee == 0.0
+        assert result.stt == pytest.approx(1.56)
+
 
 class TestStampDutyRules:
     """Stamp duty is buy-side only."""

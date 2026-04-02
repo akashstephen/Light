@@ -6,7 +6,16 @@ from datetime import date
 
 import pytest
 
-from light.core.types import CostBreakdown, Side, TradeRecord
+from light.core.types import (
+    CostBreakdown,
+    Exchange,
+    OptionContract,
+    OptionGreeksSnapshot,
+    OptionType,
+    Side,
+    TradeRecord,
+)
+from light.options.greeks import PortfolioGreeks
 from light.portfolio.multi_strategy import (
     MultiStrategyPortfolio,
     PortfolioError,
@@ -43,6 +52,8 @@ def _trade(
     price: float = 100.0,
     cost: CostBreakdown | None = None,
     strategy_id: str = "alpha",
+    option_contract: OptionContract | None = None,
+    position_group_id: str = "",
 ) -> TradeRecord:
     return TradeRecord(
         trade_date=date(2024, 1, 15),
@@ -54,6 +65,8 @@ def _trade(
         signal_date=date(2024, 1, 14),
         strategy_id=strategy_id,
         reason="test",
+        option_contract=option_contract,
+        position_group_id=position_group_id,
     )
 
 
@@ -156,6 +169,63 @@ class TestRecordTrade:
         with pytest.raises(PortfolioError, match="not found"):
             portfolio.record_trade("ghost", _trade())
 
+    def test_credit_spread_short_leg_is_supported(self, portfolio: MultiStrategyPortfolio) -> None:
+        near = OptionContract(
+            underlying="NIFTY",
+            expiry=date(2024, 1, 25),
+            strike=22000.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+        far = OptionContract(
+            underlying="NIFTY",
+            expiry=date(2024, 1, 25),
+            strike=22500.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+        portfolio.add_strategy("alpha", allocation_pct=1.0, max_drawdown=0.2)
+
+        portfolio.record_trade(
+            "alpha",
+            _trade(
+                symbol="NIFTY",
+                side=Side.SELL,
+                quantity=25,
+                price=100.0,
+                option_contract=near,
+                position_group_id="call-spread-1",
+            ),
+        )
+        portfolio.record_trade(
+            "alpha",
+            _trade(
+                symbol="NIFTY",
+                side=Side.BUY,
+                quantity=25,
+                price=50.0,
+                option_contract=far,
+                position_group_id="call-spread-1",
+            ),
+        )
+        portfolio.mark_to_market(
+            "alpha",
+            {
+                near.contract_key: 70.0,
+                far.contract_key: 30.0,
+            },
+        )
+
+        strategy = portfolio.get_portfolio_summary()["strategies"]["alpha"]
+        groups = strategy["position_groups"]
+        spread = groups["call-spread-1"]
+        assert spread["num_legs"] == 2
+        assert spread["market_value"] == pytest.approx(-1_000.0)
+        assert spread["unrealized_pnl"] == pytest.approx(250.0)
+        assert {leg["quantity"] for leg in spread["legs"]} == {-25, 25}
+
 
 # ── PnL tests ───────────────────────────────────────────────────────────────
 
@@ -182,6 +252,77 @@ class TestPnL:
         portfolio.mark_to_market("alpha", {"RELIANCE": 110.0})
 
         assert portfolio.get_strategy_pnl("alpha") == pytest.approx(1_000.0)
+
+    def test_strategy_option_greeks_use_signed_leg_quantities(
+        self, portfolio: MultiStrategyPortfolio
+    ) -> None:
+        near = OptionContract(
+            underlying="NIFTY",
+            expiry=date(2024, 1, 25),
+            strike=22000.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+        far = OptionContract(
+            underlying="NIFTY",
+            expiry=date(2024, 1, 25),
+            strike=22500.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+        portfolio.add_strategy("alpha", allocation_pct=1.0, max_drawdown=0.2)
+        portfolio.record_trade(
+            "alpha",
+            _trade(
+                symbol="NIFTY",
+                side=Side.SELL,
+                quantity=25,
+                price=100.0,
+                option_contract=near,
+                position_group_id="call-spread-1",
+            ),
+        )
+        portfolio.record_trade(
+            "alpha",
+            _trade(
+                symbol="NIFTY",
+                side=Side.BUY,
+                quantity=25,
+                price=50.0,
+                option_contract=far,
+                position_group_id="call-spread-1",
+            ),
+        )
+
+        greeks = portfolio.get_strategy_option_greeks(
+            "alpha",
+            {
+                near.contract_key: OptionGreeksSnapshot(
+                    delta=0.4,
+                    gamma=0.02,
+                    theta=-1.0,
+                    vega=2.0,
+                    rho=0.5,
+                ),
+                far.contract_key: OptionGreeksSnapshot(
+                    delta=0.2,
+                    gamma=0.01,
+                    theta=-0.6,
+                    vega=1.2,
+                    rho=0.3,
+                ),
+            },
+        )
+
+        assert greeks == PortfolioGreeks(
+            delta=-5.0,
+            gamma=-0.25,
+            theta=10.0,
+            vega=-20.0,
+            rho=-5.0,
+        )
 
 
 # ── Portfolio summary tests ─────────────────────────────────────────────────
@@ -215,6 +356,8 @@ class TestPortfolioSummary:
         assert strategy["position_value"] == pytest.approx(10_500.0)
         assert strategy["realized_pnl"] == pytest.approx(0.0)
         assert strategy["unrealized_pnl"] == pytest.approx(500.0)
+        assert len(strategy["open_positions"]) == 1
+        assert strategy["position_groups"] == {}
 
 
 # ── Rebalance tests ─────────────────────────────────────────────────────────

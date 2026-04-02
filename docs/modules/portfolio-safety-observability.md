@@ -21,8 +21,10 @@
 **Module:** `light.portfolio.multi_strategy`
 
 Manages multiple strategies running in parallel with independent capital
-allocation, per-strategy **NAV-based** accounting, and high-water-mark drawdown
-tracking.
+allocation, per-strategy **NAV-based** accounting, grouped option-leg research
+sleeves, and high-water-mark drawdown tracking. In research/backtest mode the
+portfolio can also aggregate signed option Greeks from supplied per-contract
+snapshots.
 
 ### Supporting Types
 
@@ -92,7 +94,9 @@ record_trade(strategy_id: str, trade: TradeRecord) -> None
 Record a trade and update strategy sleeve NAV through the shared ledger. BUY
 does **not** treat inventory as a drawdown: equity remains `cash + market
 value`, so opening a position at its fill price only reduces NAV by explicit
-costs. Peak equity tracking updates automatically.
+costs. `position_group_id` on the incoming `TradeRecord` is preserved so
+multi-leg spreads can stay grouped inside the sleeve ledger. Peak equity
+tracking updates automatically.
 
 #### `mark_to_market`
 
@@ -120,7 +124,21 @@ get_portfolio_summary() -> dict[str, object]
 Return a portfolio-wide summary including `total_capital`, `total_equity`,
 `total_pnl`, and a per-strategy breakdown containing `allocation_pct`,
 `capital_base`, `current_equity`, `cash`, `position_value`, `realized_pnl`,
-`unrealized_pnl`, `pnl`, `num_trades`, and `drawdown_breached`.
+`unrealized_pnl`, `pnl`, `num_trades`, `open_positions`, `position_groups`, and
+`drawdown_breached`.
+
+#### `get_strategy_option_greeks`
+
+```python
+get_strategy_option_greeks(
+    strategy_id: str,
+    greeks_by_instrument: dict[str, OptionGreeksSnapshot],
+) -> PortfolioGreeks
+```
+
+Aggregate signed option Greeks for one strategy sleeve from externally supplied
+per-contract snapshots keyed by `instrument_key`. Missing snapshots fail
+explicitly with `PortfolioError`.
 
 #### `rebalance_allocations`
 
@@ -145,6 +163,8 @@ Returns `True` if the strategy has exceeded its configured `max_drawdown`. Drawd
 ### Design Notes
 
 - Each strategy is tracked independently with a dedicated shared ledger.
+- Research/backtest sleeves opt into signed positions so credit spreads and
+  grouped short option legs can be represented safely away from live execution.
 - Allocation summation uses a tolerance of `1e-9` for floating-point comparisons.
 - Drawdown is measured on sleeve NAV, not cash-after-trade flows.
 

@@ -42,6 +42,26 @@ OHLCV_SCHEMA = pa.schema(
     }
 )
 
+OPTIONS_CHAIN_SCHEMA = pa.schema(
+    {  # type: ignore[arg-type]
+        "symbol": pa.string(),
+        "underlying": pa.string(),
+        "date": pa.date32(),
+        "expiry": pa.date32(),
+        "strike": pa.float64(),
+        "option_type": pa.string(),
+        "exchange": pa.string(),
+        "lot_size": pa.int64(),
+        "contract_key": pa.string(),
+        "open": pa.float64(),
+        "high": pa.float64(),
+        "low": pa.float64(),
+        "close": pa.float64(),
+        "volume": pa.int64(),
+        "open_interest": pa.int64(),
+    }
+)
+
 # Column mapping from NSE bhavcopy CSV to our schema
 NSE_BHAVCOPY_COLUMNS = {
     "SYMBOL": "symbol",
@@ -138,9 +158,7 @@ class DataIngester:
         # Append to yearly parquet
         self._write_to_parquet(records, target_date)
 
-        logger.info(
-            "Ingested %d records for %s", len(records), target_date
-        )
+        logger.info("Ingested %d records for %s", len(records), target_date)
         return IngestionResult(
             date=target_date,
             records_ingested=len(records),
@@ -149,9 +167,7 @@ class DataIngester:
             errors=tuple(errors),
         )
 
-    def ingest_date_range(
-        self, start: date, end: date
-    ) -> list[IngestionResult]:
+    def ingest_date_range(self, start: date, end: date) -> list[IngestionResult]:
         """Ingest all trading days in [start, end] range."""
         results: list[IngestionResult] = []
         current = start
@@ -217,9 +233,7 @@ class DataIngester:
         for col in price_cols:
             neg_count = (df[col] <= 0).sum()
             if neg_count > 0:
-                qc_errors.append(
-                    f"{neg_count} records with {col} <= 0"
-                )
+                qc_errors.append(f"{neg_count} records with {col} <= 0")
                 checks_failed += 1
             else:
                 checks_passed += 1
@@ -236,9 +250,7 @@ class DataIngester:
         bad_ho = (df["high"] < df["open"]).sum()
         bad_hc = (df["high"] < df["close"]).sum()
         if bad_ho + bad_hc > 0:
-            qc_errors.append(
-                f"{bad_ho + bad_hc} records where high < open or close"
-            )
+            qc_errors.append(f"{bad_ho + bad_hc} records where high < open or close")
             checks_failed += 1
         else:
             checks_passed += 1
@@ -247,9 +259,7 @@ class DataIngester:
         bad_lo = (df["low"] > df["open"]).sum()
         bad_lc = (df["low"] > df["close"]).sum()
         if bad_lo + bad_lc > 0:
-            qc_errors.append(
-                f"{bad_lo + bad_lc} records where low > open or close"
-            )
+            qc_errors.append(f"{bad_lo + bad_lc} records where low > open or close")
             checks_failed += 1
         else:
             checks_passed += 1
@@ -266,9 +276,7 @@ class DataIngester:
         zero_vol = (df["volume"] == 0).sum()
         if zero_vol > 0:
             pct = zero_vol / len(df) * 100
-            warnings.append(
-                f"{zero_vol} records ({pct:.1f}%) with zero volume"
-            )
+            warnings.append(f"{zero_vol} records ({pct:.1f}%) with zero volume")
 
         return QCReport(
             dataset=dataset,
@@ -280,9 +288,7 @@ class DataIngester:
 
     # ── Private methods ──────────────────────────────────────────────────────
 
-    def _parse_bhavcopy(
-        self, content: str, target_date: date
-    ) -> list[dict[str, Any]]:
+    def _parse_bhavcopy(self, content: str, target_date: date) -> list[dict[str, Any]]:
         """Parse NSE bhavcopy CSV into list of record dicts."""
         records: list[dict[str, Any]] = []
         reader = csv.DictReader(io.StringIO(content))
@@ -304,22 +310,16 @@ class DataIngester:
                     "high": float(row["HIGH"]),
                     "low": float(row["LOW"]),
                     "close": float(row["CLOSE"]),
-                    "volume": int(
-                        row.get("TOTTRDQTY", row.get("TOTRDQTY", "0"))
-                    ),
+                    "volume": int(row.get("TOTTRDQTY", row.get("TOTRDQTY", "0"))),
                     "adjusted_close": float(row["CLOSE"]),  # placeholder: pre-adjustment
                 }
                 records.append(record)
             except (KeyError, ValueError) as e:
-                logger.warning(
-                    "Skipping row in %s bhavcopy: %s", target_date, e
-                )
+                logger.warning("Skipping row in %s bhavcopy: %s", target_date, e)
 
         return records
 
-    def _write_to_parquet(
-        self, records: list[dict[str, Any]], target_date: date
-    ) -> Path:
+    def _write_to_parquet(self, records: list[dict[str, Any]], target_date: date) -> Path:
         """Append records to yearly parquet file.
 
         If the year file exists, reads it, appends new records
@@ -338,16 +338,12 @@ class DataIngester:
             # Ensure consistent datetime types for merge
             existing_df["date"] = pd.to_datetime(existing_df["date"])
             combined = pd.concat([existing_df, new_df], ignore_index=True)
-            combined = combined.drop_duplicates(
-                subset=["symbol", "date"], keep="last"
-            )
+            combined = combined.drop_duplicates(subset=["symbol", "date"], keep="last")
         else:
             combined = new_df
 
         combined["date"] = pd.to_datetime(combined["date"])
-        combined = combined.sort_values(["symbol", "date"]).reset_index(
-            drop=True
-        )
+        combined = combined.sort_values(["symbol", "date"]).reset_index(drop=True)
 
         tmp_path = parquet_path.with_suffix(".tmp")
         table = pa.Table.from_pandas(combined, schema=OHLCV_SCHEMA)
@@ -366,8 +362,7 @@ class BhavcopyDownloader:
     """
 
     NSE_BHAVCOPY_URL = (
-        "https://nsearchives.nseindia.com/content/historical/"
-        "EQUITIES/cm{date:%d%b%Y}bhav.csv.zip"
+        "https://nsearchives.nseindia.com/content/historical/EQUITIES/cm{date:%d%b%Y}bhav.csv.zip"
     )
 
     def download(self, target_date: date) -> str:
@@ -397,9 +392,7 @@ class BhavcopyDownloader:
 
         try:
             with zipfile.ZipFile(io.BytesIO(zip_data)) as zf:
-                csv_names = [
-                    n for n in zf.namelist() if n.endswith(".csv")
-                ]
+                csv_names = [n for n in zf.namelist() if n.endswith(".csv")]
                 if not csv_names:
                     msg = f"No CSV file in bhavcopy ZIP for {target_date}"
                     raise DataError(msg)

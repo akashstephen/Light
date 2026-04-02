@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from light.core.accounting import PortfolioLedger
 from light.core.errors import AccountingError, ExecutionError
-from light.core.types import BrokerPosition, Order, OrderType, Position, Side
+from light.core.types import BrokerPosition, OptionContract, Order, OrderType, Position, Side
 
 
 class PositionTracker:
@@ -27,6 +27,8 @@ class PositionTracker:
         price: float,
         strategy_id: str = "",
         cost: float = 0.0,
+        option_contract: OptionContract | None = None,
+        position_group_id: str = "",
     ) -> Position:
         """Update position on a fill event.
 
@@ -44,15 +46,26 @@ class PositionTracker:
                 price,
                 strategy_id=strategy_id,
                 cost=cost,
+                option_contract=option_contract,
+                position_group_id=position_group_id,
             )
         except AccountingError as exc:
             raise ExecutionError(str(exc)) from exc
 
     # ── Queries ─────────────────────────────────────────────────────────
 
-    def get_position(self, symbol: str) -> Position | None:
+    def get_position(
+        self,
+        symbol: str,
+        option_contract: OptionContract | None = None,
+        position_group_id: str = "",
+    ) -> Position | None:
         """Return the current position for *symbol*, or ``None``."""
-        return self._ledger.get_position(symbol)
+        return self._ledger.get_position(
+            symbol,
+            option_contract,
+            position_group_id,
+        )
 
     def get_all_positions(
         self, prices: dict[str, float] | None = None
@@ -70,8 +83,10 @@ class PositionTracker:
                 symbol=position.symbol,
                 quantity=position.quantity,
                 avg_price=position.avg_price,
-                current_price=prices.get(position.symbol, 0.0),
+                current_price=prices.get(position.instrument_key, 0.0),
                 strategy_id=position.strategy_id,
+                option_contract=position.option_contract,
+                position_group_id=position.position_group_id,
             )
             for position in positions
         ]
@@ -84,11 +99,11 @@ class PositionTracker:
         """
         total = 0.0
         for position in self._ledger.get_all_positions():
-            if position.symbol not in prices:
+            if position.instrument_key not in prices:
                 raise ExecutionError(
-                    f"No price provided for held symbol {position.symbol}"
+                    f"No price provided for held instrument {position.instrument_key}"
                 )
-            total += position.quantity * prices[position.symbol]
+            total += position.quantity * prices[position.instrument_key]
         return total
 
     # ── Reconciliation ──────────────────────────────────────────────────
@@ -101,10 +116,10 @@ class PositionTracker:
         """
         discrepancies: list[str] = []
         broker_map: dict[str, BrokerPosition] = {
-            bp.symbol: bp for bp in broker_positions
+            bp.instrument_key: bp for bp in broker_positions
         }
         internal_map = {
-            position.symbol: position
+            position.instrument_key: position
             for position in self._ledger.get_all_positions()
         }
 
@@ -150,11 +165,13 @@ class PositionTracker:
         return [
             Order(
                 symbol=position.symbol,
-                side=Side.SELL,
-                quantity=position.quantity,
+                side=Side.SELL if position.quantity > 0 else Side.BUY,
+                quantity=abs(position.quantity),
                 order_type=OrderType.MARKET,
                 reason="flatten_all",
                 strategy_id=position.strategy_id,
+                option_contract=position.option_contract,
+                position_group_id=position.position_group_id,
             )
             for position in self._ledger.get_all_positions()
         ]

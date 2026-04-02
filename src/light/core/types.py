@@ -8,11 +8,8 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field
+from datetime import date, datetime
 from enum import Enum, auto
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from datetime import date, datetime
 
 # ── Enums ────────────────────────────────────────────────────────────────────
 
@@ -130,6 +127,135 @@ class OHLCV:
     adjusted_close: float | None = None
 
 
+def _format_option_strike(strike: float) -> str:
+    formatted = f"{strike:.4f}".rstrip("0").rstrip(".")
+    return formatted or "0"
+
+
+def coerce_option_type(value: OptionType | str | None) -> OptionType | None:
+    """Normalize optional option-type values from broker/data payloads."""
+    if value is None:
+        return None
+    if isinstance(value, OptionType):
+        return value
+    normalized = str(value).strip().upper()
+    if normalized in {"", "NONE", "NULL", "OTHERS", "OTHER", "XX"}:
+        return None
+    if normalized in {"CE", "CALL"}:
+        return OptionType.CE
+    if normalized in {"PE", "PUT"}:
+        return OptionType.PE
+    raise ValueError(f"Unsupported option type: {value!r}")
+
+
+def coerce_exchange(value: Exchange | str | None) -> Exchange | None:
+    """Normalize optional exchange values from broker/data payloads."""
+    if value is None:
+        return None
+    if isinstance(value, Exchange):
+        return value
+    normalized = str(value).strip().upper()
+    if not normalized:
+        return None
+    return Exchange[normalized]
+
+
+def coerce_date(value: date | datetime | str | None) -> date | None:
+    """Normalize optional date-like values from payloads."""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+
+    text = str(value).strip()
+    if not text:
+        return None
+
+    formats = (
+        "%Y-%m-%d",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%dT%H:%M:%S.%fZ",
+        "%Y-%m-%dT%H:%M:%S%z",
+        "%d-%b-%Y",
+        "%d-%b-%y",
+        "%d-%m-%Y",
+        "%d/%m/%Y",
+    )
+    for fmt in formats:
+        try:
+            return datetime.strptime(text, fmt).date()
+        except ValueError:
+            continue
+
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00")).date()
+    except ValueError as exc:
+        raise ValueError(f"Unsupported date value: {value!r}") from exc
+
+
+@dataclass(frozen=True)
+class OptionContract:
+    """Canonical identity for a listed option contract."""
+
+    underlying: str
+    expiry: date
+    strike: float
+    option_type: OptionType
+    exchange: Exchange = Exchange.NFO
+    lot_size: int = 1
+
+    def __post_init__(self) -> None:
+        if not self.underlying.strip():
+            raise ValueError("OptionContract underlying must be non-empty")
+        if self.strike <= 0:
+            raise ValueError(f"OptionContract strike must be positive, got {self.strike}")
+        if self.lot_size <= 0:
+            raise ValueError(f"OptionContract lot_size must be positive, got {self.lot_size}")
+
+    @property
+    def contract_key(self) -> str:
+        return (
+            f"{self.exchange.value}:{self.underlying.upper()}:"
+            f"{self.expiry.isoformat()}:{_format_option_strike(self.strike)}:"
+            f"{self.option_type.value}"
+        )
+
+
+@dataclass(frozen=True)
+class OptionGreeksSnapshot:
+    """Per-unit Greeks snapshot for a listed option contract."""
+
+    delta: float
+    gamma: float
+    theta: float
+    vega: float
+    rho: float
+
+
+def make_instrument_key(
+    symbol: str,
+    option_contract: OptionContract | None = None,
+) -> str:
+    """Return the canonical identity key for an order/position/trade."""
+    if option_contract is not None:
+        return option_contract.contract_key
+    return symbol
+
+
+def make_position_key(
+    symbol: str,
+    option_contract: OptionContract | None = None,
+    position_group_id: str = "",
+) -> str:
+    """Return the canonical ledger key for a tracked position."""
+    instrument_key = make_instrument_key(symbol, option_contract)
+    if not position_group_id:
+        return instrument_key
+    return f"{instrument_key}::{position_group_id}"
+
+
 # ── Cost Types ───────────────────────────────────────────────────────────────
 
 
@@ -143,6 +269,21 @@ class Trade:
     price: float
     instrument_type: InstrumentType
     exchange: Exchange = Exchange.NSE
+    option_contract: OptionContract | None = None
+    is_exercise: bool = False
+    position_group_id: str = ""
+
+    @property
+    def instrument_key(self) -> str:
+        return make_instrument_key(self.symbol, self.option_contract)
+
+    @property
+    def position_key(self) -> str:
+        return make_position_key(
+            self.symbol,
+            self.option_contract,
+            self.position_group_id,
+        )
 
 
 @dataclass(frozen=True)
@@ -182,6 +323,29 @@ class Order:
     limit_price: float | None = None
     reason: str = ""
     strategy_id: str = ""
+    option_contract: OptionContract | None = None
+    position_group_id: str = ""
+
+    def __post_init__(self) -> None:
+        if (
+            self.option_contract is not None
+            and self.quantity % self.option_contract.lot_size != 0
+        ):
+            raise ValueError(
+                "Option order quantity must be a whole multiple of the contract lot size"
+            )
+
+    @property
+    def instrument_key(self) -> str:
+        return make_instrument_key(self.symbol, self.option_contract)
+
+    @property
+    def position_key(self) -> str:
+        return make_position_key(
+            self.symbol,
+            self.option_contract,
+            self.position_group_id,
+        )
 
 
 @dataclass
@@ -204,14 +368,42 @@ class BrokerOrder:
     idempotency_key: str = ""
     strategy_id: str = ""
     metadata: dict[str, str] = field(default_factory=dict)
+    position_group_id: str = ""
     # F&O fields
     expiry: date | None = None
     strike: float | None = None
     option_type: OptionType | None = None
+    lot_size: int = 1
     # Timestamps
     created_at: datetime | None = None
     submitted_at: datetime | None = None
     filled_at: datetime | None = None
+
+    @property
+    def option_contract(self) -> OptionContract | None:
+        option_type = coerce_option_type(self.option_type)
+        if option_type is None or self.expiry is None or self.strike is None:
+            return None
+        return OptionContract(
+            underlying=self.symbol,
+            expiry=self.expiry,
+            strike=self.strike,
+            option_type=option_type,
+            exchange=self.exchange,
+            lot_size=self.lot_size,
+        )
+
+    @property
+    def instrument_key(self) -> str:
+        return make_instrument_key(self.symbol, self.option_contract)
+
+    @property
+    def position_key(self) -> str:
+        return make_position_key(
+            self.symbol,
+            self.option_contract,
+            self.position_group_id,
+        )
 
 
 @dataclass(frozen=True)
@@ -225,6 +417,37 @@ class BrokerPosition:
     avg_price: float
     last_price: float
     pnl: float
+    expiry: date | None = None
+    strike: float | None = None
+    option_type: OptionType | None = None
+    lot_size: int = 1
+    position_group_id: str = ""
+
+    @property
+    def option_contract(self) -> OptionContract | None:
+        option_type = coerce_option_type(self.option_type)
+        if option_type is None or self.expiry is None or self.strike is None:
+            return None
+        return OptionContract(
+            underlying=self.symbol,
+            expiry=self.expiry,
+            strike=self.strike,
+            option_type=option_type,
+            exchange=self.exchange,
+            lot_size=self.lot_size,
+        )
+
+    @property
+    def instrument_key(self) -> str:
+        return make_instrument_key(self.symbol, self.option_contract)
+
+    @property
+    def position_key(self) -> str:
+        return make_position_key(
+            self.symbol,
+            self.option_contract,
+            self.position_group_id,
+        )
 
 
 # ── Portfolio Types ──────────────────────────────────────────────────────────
@@ -239,6 +462,8 @@ class Position:
     avg_price: float
     current_price: float
     strategy_id: str = ""
+    option_contract: OptionContract | None = None
+    position_group_id: str = ""
 
     @property
     def market_value(self) -> float:
@@ -247,6 +472,18 @@ class Position:
     @property
     def unrealized_pnl(self) -> float:
         return self.quantity * (self.current_price - self.avg_price)
+
+    @property
+    def instrument_key(self) -> str:
+        return make_instrument_key(self.symbol, self.option_contract)
+
+    @property
+    def position_key(self) -> str:
+        return make_position_key(
+            self.symbol,
+            self.option_contract,
+            self.position_group_id,
+        )
 
 
 @dataclass(frozen=True)
@@ -304,6 +541,8 @@ class TradeRecord:
     signal_date: date
     strategy_id: str = ""
     reason: str = ""
+    option_contract: OptionContract | None = None
+    position_group_id: str = ""
 
     @property
     def gross_value(self) -> float:
@@ -314,6 +553,18 @@ class TradeRecord:
         if self.side == Side.BUY:
             return self.gross_value + self.cost.total
         return self.gross_value - self.cost.total
+
+    @property
+    def instrument_key(self) -> str:
+        return make_instrument_key(self.symbol, self.option_contract)
+
+    @property
+    def position_key(self) -> str:
+        return make_position_key(
+            self.symbol,
+            self.option_contract,
+            self.position_group_id,
+        )
 
 
 @dataclass(frozen=True)

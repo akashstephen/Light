@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 import math
 from collections import defaultdict
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from light.core.accounting import PortfolioLedger
 from light.core.errors import AccountingError, BacktestError
@@ -22,12 +22,18 @@ from light.core.types import (
     BacktestMetrics,
     BacktestResult,
     CostBreakdown,
+    Exchange,
     InstrumentType,
+    OptionContract,
+    OptionType,
     Order,
     PortfolioState,
     Side,
     Trade,
     TradeRecord,
+    coerce_date,
+    coerce_exchange,
+    coerce_option_type,
 )
 
 if TYPE_CHECKING:
@@ -38,6 +44,32 @@ if TYPE_CHECKING:
     from light.core.protocols import CostEngineProtocol, StrategyProtocol
 
 logger = logging.getLogger(__name__)
+
+_CASH_SETTLED_INDEX_UNDERLYINGS = frozenset({"NIFTY"})
+_EXPIRY_CASH_SETTLEMENT_REASON = "expiry_cash_settlement"
+_EXPIRY_CLOSE_FALLBACK_REASON = "expiry_close_fallback"
+
+
+def _is_missing_value(value: object) -> bool:
+    if value is None:
+        return True
+    try:
+        import pandas as pd
+
+        pandas_value: Any = value
+        return bool(pd.isna(pandas_value))
+    except TypeError:
+        return False
+
+
+def _coerce_numeric(value: object, field_name: str) -> float:
+    try:
+        if isinstance(value, (int, float, str)):
+            return float(value)
+        return float(str(value))
+    except (TypeError, ValueError) as exc:
+        msg = f"Options backtest bars must include numeric {field_name} metadata"
+        raise BacktestError(msg) from exc
 
 
 class BacktestEngine:
@@ -63,7 +95,7 @@ class BacktestEngine:
         self.cost_engine = cost_engine
 
         # Internal mutable state — reset on each run()
-        self._ledger = PortfolioLedger()
+        self._ledger = PortfolioLedger(allow_short_positions=True)
         self._trades: list[TradeRecord] = []
         self._equity_curve: list[tuple[date, float]] = []
         self._daily_returns: list[tuple[date, float]] = []
@@ -121,7 +153,11 @@ class BacktestEngine:
             # 2. Mark positions to market at today's close
             self._mark_to_market(today_bars)
 
-            # 3. Record equity curve
+            # 3. Explicitly settle supported expiring index options.
+            self._settle_expired_options(current_date, today_bars)
+            self._assert_no_stale_expired_options(current_date)
+
+            # 4. Record equity curve
             equity = self._compute_equity()
             self._equity_curve.append((current_date, equity))
 
@@ -133,16 +169,26 @@ class BacktestEngine:
                 )
                 self._daily_returns.append((current_date, daily_ret))
 
-            # 4. Assert portfolio accounting identity
+            # 5. Assert portfolio accounting identity
             self._assert_accounting_identity(current_date)
 
-            # 5. Create immutable portfolio snapshot for strategy
+            # 6. Create immutable portfolio snapshot for strategy
             portfolio = self._snapshot(current_date)
 
-            # 6. Call strategy — orders will fill NEXT bar
+            # 7. Call strategy — orders will fill NEXT bar
             new_orders = strategy.on_data(current_date, today_data, portfolio)
             if new_orders:
                 for order in new_orders:
+                    if self._order_expires_before_next_fill(current_date, order):
+                        contract = order.option_contract
+                        logger.warning(
+                            "Skipping %s %s scheduled on expiry %s: next-bar fills "
+                            "cannot execute after contract expiry",
+                            order.side.value,
+                            order.instrument_key,
+                            contract.expiry if contract is not None else "",
+                        )
+                        continue
                     self._pending_orders.append((current_date, order))
 
             self._prev_equity = equity
@@ -178,26 +224,35 @@ class BacktestEngine:
         if not self._pending_orders:
             return
 
-        # Build symbol → bar data lookup
+        # Build instrument → bar data lookup
         open_prices: dict[str, float] = {}
         high_prices: dict[str, float] = {}
         low_prices: dict[str, float] = {}
         for _, row in today_bars.iterrows():
-            sym = row["symbol"]
-            open_prices[sym] = float(row["open"])
-            high_prices[sym] = float(row["high"])
-            low_prices[sym] = float(row["low"])
+            instrument_key = self._bar_instrument_key(row)
+            open_prices[instrument_key] = float(row["open"])
+            high_prices[instrument_key] = float(row["high"])
+            low_prices[instrument_key] = float(row["low"])
 
         unfilled: list[tuple[date, Order]] = []
         for signal_date, order in self._pending_orders:
-            if order.symbol not in open_prices:
+            if self._pending_option_order_expired(current_date, order):
+                contract = order.option_contract
+                logger.warning(
+                    "Dropping expired pending option order for %s after expiry %s",
+                    order.instrument_key,
+                    contract.expiry if contract is not None else "",
+                )
+                continue
+
+            if order.instrument_key not in open_prices:
                 # Symbol not trading today — keep pending
                 unfilled.append((signal_date, order))
                 continue
 
-            base_price = open_prices[order.symbol]
-            bar_high = high_prices[order.symbol]
-            bar_low = low_prices[order.symbol]
+            base_price = open_prices[order.instrument_key]
+            bar_high = high_prices[order.instrument_key]
+            bar_low = low_prices[order.instrument_key]
             fill_price = self._apply_slippage(
                 base_price, order.side, bar_low, bar_high
             )
@@ -208,14 +263,30 @@ class BacktestEngine:
                 side=order.side,
                 quantity=order.quantity,
                 price=fill_price,
-                instrument_type=InstrumentType.EQUITY_DELIVERY,
+                instrument_type=(
+                    InstrumentType.OPTIONS
+                    if order.option_contract is not None
+                    else InstrumentType.EQUITY_DELIVERY
+                ),
+                option_contract=order.option_contract,
             )
             cost = self.cost_engine.compute_costs(trade)
 
             # Check cash sufficiency for buys
             if order.side == Side.BUY:
-                total_cost = order.quantity * fill_price + cost.total
-                if total_cost > self._ledger.cash:
+                existing_position = self._ledger.get_position(
+                    order.symbol,
+                    order.option_contract,
+                    order.position_group_id,
+                )
+                opening_quantity = order.quantity
+                if existing_position is not None and existing_position.quantity < 0:
+                    opening_quantity = max(
+                        order.quantity - abs(existing_position.quantity),
+                        0,
+                    )
+                total_cost = opening_quantity * fill_price + cost.total
+                if opening_quantity > 0 and total_cost > self._ledger.cash:
                     logger.warning(
                         "Insufficient cash for %s %d %s @ %.2f (need %.2f, have %.2f)",
                         order.side.value,
@@ -229,8 +300,14 @@ class BacktestEngine:
 
             # Check position sufficiency for sells
             if order.side == Side.SELL:
-                pos = self._ledger.get_position(order.symbol)
-                if pos is None or pos.quantity < order.quantity:
+                pos = self._ledger.get_position(
+                    order.symbol,
+                    order.option_contract,
+                    order.position_group_id,
+                )
+                if order.option_contract is None and (
+                    pos is None or pos.quantity < order.quantity
+                ):
                     held = pos.quantity if pos is not None else 0
                     logger.warning(
                         "Insufficient position for SELL %d %s (hold %d)",
@@ -264,6 +341,8 @@ class BacktestEngine:
                 fill_price,
                 strategy_id=order.strategy_id,
                 cost=cost.total,
+                option_contract=order.option_contract,
+                position_group_id=order.position_group_id,
             )
         except AccountingError as exc:
             raise BacktestError(str(exc)) from exc
@@ -279,6 +358,8 @@ class BacktestEngine:
             signal_date=signal_date,
             strategy_id=order.strategy_id,
             reason=order.reason,
+            option_contract=order.option_contract,
+            position_group_id=order.position_group_id,
         )
         self._trades.append(record)
 
@@ -312,8 +393,189 @@ class BacktestEngine:
         """Update position current_price to today's close."""
         close_prices: dict[str, float] = {}
         for _, row in today_bars.iterrows():
-            close_prices[row["symbol"]] = float(row["close"])
+            close_prices[self._bar_instrument_key(row)] = float(row["close"])
         self._ledger.mark_prices(close_prices)
+
+    def _settle_expired_options(
+        self,
+        current_date: date,
+        today_bars: pd.DataFrame,
+    ) -> None:
+        """Close supported expiring option positions with explicit expiry handling."""
+        expiring_positions = [
+            position
+            for position in self._ledger.get_all_positions()
+            if (
+                position.option_contract is not None
+                and self._is_cash_settled_index_option(position.option_contract)
+                and position.option_contract.expiry == current_date
+            )
+        ]
+        if not expiring_positions:
+            return
+
+        option_rows: dict[str, pd.Series] = {}
+        underlying_closes: dict[str, float] = {}
+        for _, row in today_bars.iterrows():
+            option_contract = self._row_option_contract(row)
+            if option_contract is not None:
+                option_rows[option_contract.contract_key] = row
+                continue
+            underlying_closes[str(row["symbol"]).upper()] = float(row["close"])
+
+        for position in expiring_positions:
+            contract = position.option_contract
+            if contract is None:
+                continue
+            if position.quantity < 0:
+                msg = (
+                    "Short option expiry settlement is not yet modeled; "
+                    f"close {position.position_key} before expiry"
+                )
+                raise BacktestError(msg)
+
+            settlement_price, reason, use_exercise_stt = self._resolve_expiry_price(
+                contract,
+                option_rows.get(contract.contract_key),
+                underlying_closes,
+            )
+            cost = self._compute_expiry_cost(
+                contract=contract,
+                quantity=position.quantity,
+                settlement_price=settlement_price,
+                use_exercise_stt=use_exercise_stt,
+            )
+
+            try:
+                self._ledger.apply_fill(
+                    position.symbol,
+                    Side.SELL,
+                    position.quantity,
+                    settlement_price,
+                    strategy_id=position.strategy_id,
+                    cost=cost.total,
+                    option_contract=contract,
+                    position_group_id=position.position_group_id,
+                )
+            except AccountingError as exc:
+                raise BacktestError(str(exc)) from exc
+
+            self._trades.append(
+                TradeRecord(
+                    trade_date=current_date,
+                    symbol=position.symbol,
+                    side=Side.SELL,
+                    quantity=position.quantity,
+                    price=settlement_price,
+                    cost=cost,
+                    signal_date=current_date,
+                    strategy_id=position.strategy_id,
+                    reason=reason,
+                    option_contract=contract,
+                    position_group_id=position.position_group_id,
+                )
+            )
+            logger.info(
+                "Settled expired option %s @ %.2f (%s)",
+                contract.contract_key,
+                settlement_price,
+                reason,
+            )
+
+    def _assert_no_stale_expired_options(self, current_date: date) -> None:
+        stale = [
+            position.instrument_key
+            for position in self._ledger.get_all_positions()
+            if (
+                position.option_contract is not None
+                and self._is_cash_settled_index_option(position.option_contract)
+                and position.option_contract.expiry < current_date
+            )
+        ]
+        if stale:
+            msg = (
+                "Expired NIFTY option positions remained open past expiry; "
+                "provide expiry-day settle_price, underlying_close, or "
+                "underlying bar data. Offending positions: "
+                + ", ".join(sorted(stale))
+            )
+            raise BacktestError(msg)
+
+    def _resolve_expiry_price(
+        self,
+        contract: OptionContract,
+        option_row: pd.Series | None,
+        underlying_closes: dict[str, float],
+    ) -> tuple[float, str, bool]:
+        if option_row is not None:
+            raw_settle_price = option_row.get("settle_price")
+            if not _is_missing_value(raw_settle_price):
+                return (
+                    _coerce_numeric(raw_settle_price, "settle_price"),
+                    _EXPIRY_CASH_SETTLEMENT_REASON,
+                    True,
+                )
+
+            raw_underlying_close = option_row.get("underlying_close")
+            if not _is_missing_value(raw_underlying_close):
+                return (
+                    self._compute_intrinsic_value(
+                        contract,
+                        _coerce_numeric(raw_underlying_close, "underlying_close"),
+                    ),
+                    _EXPIRY_CASH_SETTLEMENT_REASON,
+                    True,
+                )
+
+        underlying_close = underlying_closes.get(contract.underlying.upper())
+        if underlying_close is not None:
+            return (
+                self._compute_intrinsic_value(contract, underlying_close),
+                _EXPIRY_CASH_SETTLEMENT_REASON,
+                True,
+            )
+
+        if option_row is not None:
+            return (
+                float(option_row["close"]),
+                _EXPIRY_CLOSE_FALLBACK_REASON,
+                False,
+            )
+
+        msg = (
+            "Cannot settle expired NIFTY option "
+            f"{contract.contract_key}: missing settle_price, underlying_close, "
+            "and underlying spot data on expiry"
+        )
+        raise BacktestError(msg)
+
+    @staticmethod
+    def _compute_intrinsic_value(
+        contract: OptionContract,
+        underlying_price: float,
+    ) -> float:
+        if contract.option_type is OptionType.CE:
+            return max(underlying_price - contract.strike, 0.0)
+        return max(contract.strike - underlying_price, 0.0)
+
+    def _compute_expiry_cost(
+        self,
+        *,
+        contract: OptionContract,
+        quantity: int,
+        settlement_price: float,
+        use_exercise_stt: bool,
+    ) -> CostBreakdown:
+        trade = Trade(
+            symbol=contract.underlying,
+            side=Side.SELL,
+            quantity=quantity,
+            price=settlement_price,
+            instrument_type=InstrumentType.OPTIONS,
+            option_contract=contract,
+            is_exercise=use_exercise_stt,
+        )
+        return self.cost_engine.compute_costs(trade)
 
     # ── Portfolio Accounting ─────────────────────────────────────────────
 
@@ -422,48 +684,60 @@ class BacktestEngine:
 
     def _compute_trade_pnls(self) -> list[float]:
         """Compute PnL per round trip using FIFO matching with partial closes."""
-        buys: dict[str, list[tuple[int, float, CostBreakdown]]] = defaultdict(list)
+        opens: dict[str, list[tuple[Side, int, float, float]]] = defaultdict(list)
         pnls: list[float] = []
 
         for trade in self._trades:
-            if trade.side == Side.BUY:
-                buys[trade.symbol].append(
-                    (trade.quantity, trade.price, trade.cost)
+            position_key = trade.position_key
+            queue = opens[position_key]
+            remaining = trade.quantity
+            close_cost_per_unit = trade.cost.total / max(trade.quantity, 1)
+            while remaining > 0 and queue and queue[0][0] is not trade.side:
+                open_side, open_qty, open_price, open_cost_per_unit = queue[0]
+                matched = min(remaining, open_qty)
+                gross_pnl = (
+                    (trade.price - open_price) * matched
+                    if open_side is Side.BUY
+                    else (open_price - trade.price) * matched
                 )
-            elif trade.side == Side.SELL and buys[trade.symbol]:
-                remaining = trade.quantity
-                sell_cost_per_unit = trade.cost.total / max(trade.quantity, 1)
-                while remaining > 0 and buys[trade.symbol]:
-                    buy_qty, buy_price, buy_cost = buys[trade.symbol][0]
-                    matched = min(remaining, buy_qty)
-                    buy_cost_per_unit = buy_cost.total / max(buy_qty, 1)
-                    gross_pnl = (trade.price - buy_price) * matched
-                    costs = buy_cost_per_unit * matched + sell_cost_per_unit * matched
-                    pnls.append(gross_pnl - costs)
-                    if matched == buy_qty:
-                        buys[trade.symbol].pop(0)
-                    else:
-                        buys[trade.symbol][0] = (
-                            buy_qty - matched,
-                            buy_price,
-                            buy_cost,
-                        )
-                    remaining -= matched
+                costs = (open_cost_per_unit + close_cost_per_unit) * matched
+                pnls.append(gross_pnl - costs)
+                if matched == open_qty:
+                    queue.pop(0)
+                else:
+                    queue[0] = (
+                        open_side,
+                        open_qty - matched,
+                        open_price,
+                        open_cost_per_unit,
+                    )
+                remaining -= matched
+            if remaining > 0:
+                queue.append((trade.side, remaining, trade.price, close_cost_per_unit))
 
         return pnls
 
     def _compute_avg_holding_days(self) -> float:
         """Compute average holding period from matched trades."""
-        buys: dict[str, list[TradeRecord]] = defaultdict(list)
+        opens: dict[str, list[tuple[Side, int, date]]] = defaultdict(list)
         holding_days: list[int] = []
 
         for trade in self._trades:
-            if trade.side == Side.BUY:
-                buys[trade.symbol].append(trade)
-            elif trade.side == Side.SELL and buys[trade.symbol]:
-                buy = buys[trade.symbol].pop(0)
-                days = (trade.trade_date - buy.trade_date).days
-                holding_days.append(max(days, 1))
+            position_key = trade.position_key
+            queue = opens[position_key]
+            remaining = trade.quantity
+            while remaining > 0 and queue and queue[0][0] is not trade.side:
+                open_side, open_qty, open_date = queue[0]
+                matched = min(remaining, open_qty)
+                days = (trade.trade_date - open_date).days
+                holding_days.extend([max(days, 1)] * matched)
+                if matched == open_qty:
+                    queue.pop(0)
+                else:
+                    queue[0] = (open_side, open_qty - matched, open_date)
+                remaining -= matched
+            if remaining > 0:
+                queue.append((trade.side, remaining, trade.trade_date))
 
         return sum(holding_days) / len(holding_days) if holding_days else 0.0
 
@@ -508,12 +782,80 @@ class BacktestEngine:
 
     def _reset(self, initial_capital: float) -> None:
         """Reset engine state for a new run."""
-        self._ledger = PortfolioLedger(initial_capital)
+        self._ledger = PortfolioLedger(
+            initial_capital,
+            allow_short_positions=True,
+        )
         self._trades.clear()
         self._equity_curve.clear()
         self._daily_returns.clear()
         self._pending_orders.clear()
         self._prev_equity = initial_capital
+
+    @staticmethod
+    def _bar_instrument_key(row: pd.Series) -> str:
+        contract_key = row.get("contract_key")
+        if isinstance(contract_key, str) and contract_key.strip():
+            return contract_key
+
+        option_contract = BacktestEngine._row_option_contract(row)
+        if option_contract is not None:
+            return option_contract.contract_key
+        return str(row["symbol"])
+
+    @staticmethod
+    def _row_option_contract(row: pd.Series) -> OptionContract | None:
+        raw_option_type = row.get("option_type", row.get("right"))
+        if _is_missing_value(raw_option_type):
+            raw_option_type = row.get("right_type")
+        option_type = coerce_option_type(
+            None if _is_missing_value(raw_option_type) else raw_option_type
+        )
+        if option_type is None:
+            return None
+
+        raw_expiry = row.get("expiry", row.get("expiry_date"))
+        raw_strike = row.get("strike", row.get("strike_price"))
+        expiry = coerce_date(None if _is_missing_value(raw_expiry) else raw_expiry)
+        if expiry is None or _is_missing_value(raw_strike):
+            msg = "Options backtest bars must include expiry and strike metadata"
+            raise BacktestError(msg)
+
+        exchange = (
+            coerce_exchange(
+                None if _is_missing_value(row.get("exchange")) else row.get("exchange")
+            )
+            or Exchange.NFO
+        )
+        raw_lot_size = row.get("lot_size")
+        lot_size = 1 if _is_missing_value(raw_lot_size) else int(
+            _coerce_numeric(raw_lot_size, "lot_size")
+        )
+        return OptionContract(
+            underlying=str(row.get("underlying", row["symbol"])),
+            expiry=expiry,
+            strike=_coerce_numeric(raw_strike, "strike"),
+            option_type=option_type,
+            exchange=exchange,
+            lot_size=lot_size,
+        )
+
+    @staticmethod
+    def _is_cash_settled_index_option(contract: OptionContract) -> bool:
+        return (
+            contract.exchange is Exchange.NFO
+            and contract.underlying.upper() in _CASH_SETTLED_INDEX_UNDERLYINGS
+        )
+
+    @staticmethod
+    def _order_expires_before_next_fill(signal_date: date, order: Order) -> bool:
+        contract = order.option_contract
+        return contract is not None and signal_date >= contract.expiry
+
+    @staticmethod
+    def _pending_option_order_expired(current_date: date, order: Order) -> bool:
+        contract = order.option_contract
+        return contract is not None and current_date > contract.expiry
 
 
 def _zero_metrics() -> BacktestMetrics:

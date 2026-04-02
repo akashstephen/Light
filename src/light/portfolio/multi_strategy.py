@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from light.core.accounting import PortfolioLedger
 from light.core.errors import AccountingError, LightError
+from light.options.greeks import PortfolioGreeks
 
 
 class PortfolioError(LightError):
@@ -14,7 +15,7 @@ class PortfolioError(LightError):
 
 
 if TYPE_CHECKING:
-    from light.core.types import TradeRecord
+    from light.core.types import OptionGreeksSnapshot, Position, TradeRecord
 
 
 @dataclass
@@ -72,7 +73,10 @@ class MultiStrategyPortfolio:
             )
 
         initial_equity = self._total_capital * allocation_pct
-        self._ledgers[strategy_id] = PortfolioLedger(initial_equity)
+        self._ledgers[strategy_id] = PortfolioLedger(
+            initial_equity,
+            allow_short_positions=True,
+        )
         self._strategies[strategy_id] = StrategyAllocation(
             strategy_id=strategy_id,
             allocation_pct=allocation_pct,
@@ -101,6 +105,8 @@ class MultiStrategyPortfolio:
                 trade.price,
                 strategy_id=trade.strategy_id or strategy_id,
                 cost=trade.cost.total,
+                option_contract=trade.option_contract,
+                position_group_id=trade.position_group_id,
             )
         except AccountingError as exc:
             raise PortfolioError(str(exc)) from exc
@@ -124,6 +130,45 @@ class MultiStrategyPortfolio:
         alloc = self._get_strategy(strategy_id)
         return alloc.current_equity - alloc.capital_base
 
+    def get_strategy_option_greeks(
+        self,
+        strategy_id: str,
+        greeks_by_instrument: dict[str, OptionGreeksSnapshot],
+    ) -> PortfolioGreeks:
+        """Aggregate signed option Greeks for one strategy sleeve."""
+        delta = 0.0
+        gamma = 0.0
+        theta = 0.0
+        vega = 0.0
+        rho = 0.0
+        missing: list[str] = []
+
+        for position in self._get_ledger(strategy_id).get_all_positions():
+            if position.option_contract is None:
+                continue
+            snapshot = greeks_by_instrument.get(position.instrument_key)
+            if snapshot is None:
+                missing.append(position.instrument_key)
+                continue
+            quantity = float(position.quantity)
+            delta += quantity * snapshot.delta
+            gamma += quantity * snapshot.gamma
+            theta += quantity * snapshot.theta
+            vega += quantity * snapshot.vega
+            rho += quantity * snapshot.rho
+
+        if missing:
+            joined = ", ".join(sorted(missing))
+            raise PortfolioError(f"Missing Greeks snapshot for: {joined}")
+
+        return PortfolioGreeks(
+            delta=delta,
+            gamma=gamma,
+            theta=theta,
+            vega=vega,
+            rho=rho,
+        )
+
     def get_portfolio_summary(self) -> dict[str, object]:
         """Portfolio-wide summary with per-strategy breakdown."""
         breakdown: dict[str, dict[str, object]] = {}
@@ -131,6 +176,7 @@ class MultiStrategyPortfolio:
 
         for sid, alloc in self._strategies.items():
             ledger = self._get_ledger(sid)
+            positions = ledger.get_all_positions()
             pnl = alloc.current_equity - alloc.capital_base
             breakdown[sid] = {
                 "allocation_pct": alloc.allocation_pct,
@@ -142,6 +188,11 @@ class MultiStrategyPortfolio:
                 "unrealized_pnl": ledger.unrealized_pnl,
                 "pnl": pnl,
                 "num_trades": len(alloc.trades),
+                "open_positions": [
+                    self._position_summary(position)
+                    for position in positions
+                ],
+                "position_groups": self._position_groups(positions),
                 "drawdown_breached": self.check_strategy_drawdown(sid),
             }
             total_equity += alloc.current_equity
@@ -182,7 +233,10 @@ class MultiStrategyPortfolio:
             alloc.allocation_pct = pct
             if not alloc.trades:
                 initial_equity = self._total_capital * pct
-                self._ledgers[sid] = PortfolioLedger(initial_equity)
+                self._ledgers[sid] = PortfolioLedger(
+                    initial_equity,
+                    allow_short_positions=True,
+                )
                 alloc.capital_base = initial_equity
                 alloc.current_equity = initial_equity
                 alloc.peak_equity = initial_equity
@@ -225,3 +279,59 @@ class MultiStrategyPortfolio:
             raise PortfolioError(
                 f"Strategy '{strategy_id}' not found"
             ) from None
+
+    @staticmethod
+    def _position_summary(position: Position) -> dict[str, object]:
+        option_contract = position.option_contract
+        return {
+            "symbol": position.symbol,
+            "instrument_key": position.instrument_key,
+            "position_key": position.position_key,
+            "position_group_id": position.position_group_id,
+            "quantity": position.quantity,
+            "avg_price": position.avg_price,
+            "current_price": position.current_price,
+            "market_value": position.market_value,
+            "unrealized_pnl": position.unrealized_pnl,
+            "option_contract": (
+                None
+                if option_contract is None
+                else {
+                    "underlying": option_contract.underlying,
+                    "expiry": option_contract.expiry.isoformat(),
+                    "strike": option_contract.strike,
+                    "option_type": option_contract.option_type.value,
+                    "exchange": option_contract.exchange.value,
+                    "lot_size": option_contract.lot_size,
+                }
+            ),
+        }
+
+    @classmethod
+    def _position_groups(
+        cls,
+        positions: list[Position],
+    ) -> dict[str, dict[str, object]]:
+        groups: dict[str, dict[str, object]] = {}
+        for position in positions:
+            if not position.position_group_id:
+                continue
+            group = groups.setdefault(
+                position.position_group_id,
+                {
+                    "num_legs": 0,
+                    "market_value": 0.0,
+                    "unrealized_pnl": 0.0,
+                    "legs": [],
+                },
+            )
+            group["num_legs"] = cast("int", group["num_legs"]) + 1
+            group["market_value"] = (
+                cast("float", group["market_value"]) + position.market_value
+            )
+            group["unrealized_pnl"] = (
+                cast("float", group["unrealized_pnl"]) + position.unrealized_pnl
+            )
+            legs = cast("list[dict[str, object]]", group["legs"])
+            legs.append(cls._position_summary(position))
+        return groups

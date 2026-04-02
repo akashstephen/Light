@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 _logger = logging.getLogger("light.constants")
 
 IST = ZoneInfo("Asia/Kolkata")
+NIFTY_WEEKLY_EXPIRY_WEEKDAY = 3  # Thursday
 
 MARKET_OPEN = datetime.time(9, 15, tzinfo=IST)
 MARKET_CLOSE = datetime.time(15, 30, tzinfo=IST)
@@ -52,3 +53,24 @@ def is_trading_day(d: datetime.date) -> bool:
             "NSE_HOLIDAYS does not cover year %d — holiday check may be incomplete", d.year,
         )
     return d not in NSE_HOLIDAYS
+
+
+def previous_trading_day(d: datetime.date) -> datetime.date:
+    """Return the most recent trading day strictly before ``d``."""
+    current = d - datetime.timedelta(days=1)
+    while not is_trading_day(current):
+        current -= datetime.timedelta(days=1)
+    return current
+
+
+def get_nifty_weekly_expiry(trade_date: datetime.date) -> datetime.date:
+    """Return the effective Nifty weekly expiry for a trading date.
+
+    Weekly Nifty options expire on Thursday, or the previous trading day when
+    Thursday is a holiday.
+    """
+    days_until_expiry = (NIFTY_WEEKLY_EXPIRY_WEEKDAY - trade_date.weekday()) % 7
+    expiry = trade_date + datetime.timedelta(days=days_until_expiry)
+    while not is_trading_day(expiry):
+        expiry = previous_trading_day(expiry)
+    return expiry

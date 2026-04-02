@@ -315,7 +315,10 @@ events. Conflicting recovered order IDs or idempotency keys fail closed.
 
 Maintains internal position state using the shared **PortfolioLedger** with
 weighted-average cost and end-of-day reconciliation against broker-reported
-positions.
+positions. The execution path currently keeps that ledger on the default
+long-only setting for safety, but the tracker API still accepts
+`option_contract` and `position_group_id` so grouped option fills can round-trip
+through audit and recovery.
 
 ### Constructor
 
@@ -327,7 +330,7 @@ Initializes an empty shared accounting ledger.
 
 ### Public Methods
 
-#### `apply_fill(symbol: str, side: Side, quantity: int, price: float, strategy_id: str = "", cost: float = 0.0) -> Position`
+#### `apply_fill(symbol: str, side: Side, quantity: int, price: float, strategy_id: str = "", cost: float = 0.0, option_contract: OptionContract | None = None, position_group_id: str = "") -> Position`
 
 Update position on a fill event.
 
@@ -352,7 +355,7 @@ new_avg    = total_cost / (existing_qty + new_qty)
 
 **Returns:** Updated `Position` object.
 
-#### `get_position(symbol: str) -> Position | None`
+#### `get_position(symbol: str, option_contract: OptionContract | None = None, position_group_id: str = "") -> Position | None`
 
 Current position for a symbol. Returns `None` if not held.
 
@@ -388,9 +391,11 @@ Does **not** auto-correct — discrepancies are surfaced for manual review.
 
 #### `flatten_all() -> list[Order]`
 
-Generate `MARKET SELL` orders to close every open position (circuit breaker / session close).
+Generate market close orders for every open position (circuit breaker / session close).
 
-Each returned `Order` has `side=SELL`, `order_type=MARKET`, `reason="flatten_all"`.
+Each returned `Order` preserves `option_contract` and `position_group_id`. Long
+positions emit `SELL`; negative positions (for example, if ever reconstructed
+from research-only state) emit `BUY`.
 
 ---
 
@@ -636,9 +641,17 @@ BreezeAdapter(
 
 Authenticate with ICICI Breeze.
 
-**Required credentials:** `api_key`, `session_token`. Optional: `api_secret`.
+**Preferred credentials:** `api_key`, `api_secret`, and `session_token`
+(`Success.session_token` from `customerdetails`).
 
-Lazy-imports `breeze_connect` on first call. Raises `BrokerConnectionError` on failure.
+**Fallback credentials:** `api_key`, `api_secret`, and `api_session`
+(`API_Session` from the login redirect URL).
+
+The adapter prefers the durable session token because it can seed the SDK
+directly for unattended jobs. `api_session` is still accepted as a fallback
+exchange token when the durable session token has not yet been captured.
+Lazy-imports `breeze_connect` on first call. Raises `BrokerConnectionError` on
+failure.
 
 #### `place_order(order: BrokerOrder) -> BrokerOrder`
 

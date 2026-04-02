@@ -89,7 +89,24 @@ Executes the full backtest. The **event loop per bar** proceeds as:
 
 - Data has fewer than 2 trading days or is missing required columns.
 - Accounting identity fails or equity goes negative.
-- A sell quantity exceeds the held position.
+- An equity sell quantity exceeds the held position.
+
+For listed options, daily bars can additionally include canonical contract
+metadata (`expiry`, `strike`, `option_type`, `exchange`, `lot_size`, or a
+prebuilt `contract_key`). This lets strategies submit `Order(...,
+option_contract=OptionContract(...))` and have fills plus daily mark-to-market
+resolved against the correct single-leg contract inside a full options chain.
+Related option legs can also share a `position_group_id`, which keeps spread
+legs separate inside the ledger even when they trade the same underlying or
+contract.
+Supported NFO Nifty index options are also auto-settled on expiry: the engine
+uses `settle_price` when provided, otherwise derives intrinsic value from
+`underlying_close` or a same-day underlying bar, and only falls back to the
+option's own expiry close when no settlement inputs are present. Short option
+legs must still be closed before expiry; assignment/short-expiry settlement is
+not modeled yet. Grouped short option legs are therefore supported only in
+research/backtest portfolio flows today; paper/live execution remains on the
+long-only tracking path until the dedicated options paper/live slice lands.
 
 ### Key Internal Behaviors
 

@@ -10,7 +10,7 @@ import json
 import logging
 import time
 from collections import deque
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -19,11 +19,16 @@ from light.core.types import (
     BrokerOrder,
     BrokerPosition,
     Exchange,
+    OptionContract,
+    OptionType,
     OrderStatus,
     OrderType,
     ProductType,
     Side,
+    coerce_date,
+    coerce_option_type,
 )
+from light.data.breeze_historical import configure_breeze_client
 from light.observability.audit import AuditDomain, AuditEventType, DurableAuditLog
 
 
@@ -157,7 +162,9 @@ class BreezeAdapter:
     def connect(self, credentials: dict[str, str]) -> bool:
         """Authenticate with ICICI Breeze.
 
-        credentials must contain: api_key, session_token
+        credentials should contain api_key, api_secret, and either:
+        - session_token: durable Success.session_token from customerdetails
+        - api_session: login redirect API_Session to exchange on connect
         Raises BrokerConnectionError on failure.
         """
         self.audit.log_request("connect", "POST", {"api_key": "***"})
@@ -166,16 +173,13 @@ class BreezeAdapter:
         try:
             if self._client is None:
                 try:
-                    from breeze_connect import BreezeConnect  # type: ignore[import-not-found]
+                    from breeze_connect import BreezeConnect
                     self._client = BreezeConnect(api_key=credentials["api_key"])
                 except ImportError as e:
                     msg = "breeze-connect not installed"
                     raise BrokerConnectionError(msg) from e
 
-            self._client.generate_session(
-                api_secret=credentials.get("api_secret", ""),
-                session_token=credentials["session_token"],
-            )
+            configure_breeze_client(self._client, credentials=credentials)
             self._connected = True
             latency = (time.monotonic() - start) * 1000
             self.audit.log_response("connect", 200, {"status": "connected"}, latency)
@@ -259,15 +263,26 @@ class BreezeAdapter:
 
             positions: list[BrokerPosition] = []
             for pos in response or []:
+                option_type = coerce_option_type(
+                    pos.get("option_type") or pos.get("right") or pos.get("right_type")
+                )
+                expiry = coerce_date(pos.get("expiry_date"))
                 positions.append(
                     BrokerPosition(
                         symbol=pos.get("stock_code", ""),
                         exchange=Exchange(pos.get("exchange_code", "NSE")),
-                        product_type=ProductType(pos.get("product_type", "CNC")),
+                        product_type=self._parse_product_type(
+                            pos.get("product_type"),
+                            option_type=option_type,
+                        ),
                         quantity=int(pos.get("quantity", 0)),
                         avg_price=float(pos.get("average_price", 0)),
                         last_price=float(pos.get("ltp", 0)),
                         pnl=float(pos.get("unrealised_profit", 0)),
+                        expiry=expiry,
+                        strike=_optional_float(pos.get("strike_price")),
+                        option_type=option_type,
+                        lot_size=_optional_int(pos.get("lot_size")) or 1,
                     )
                 )
             return positions
@@ -312,16 +327,40 @@ class BreezeAdapter:
             msg = f"Status query failed: {e}"
             raise BrokerError(msg) from e
 
-    def get_quote(self, symbol: str, exchange: str) -> dict[str, Any]:
+    def get_quote(
+        self,
+        symbol: str,
+        exchange: str,
+        option_contract: OptionContract | None = None,
+    ) -> dict[str, Any]:
         """Get latest quote."""
         self._ensure_connected()
         self.rate_limiter.acquire()
 
-        self.audit.log_request("get_quote", "GET", {"symbol": symbol, "exchange": exchange})
+        payload: dict[str, Any] = {"symbol": symbol, "exchange": exchange}
+        request_args: dict[str, Any] = {
+            "stock_code": symbol,
+            "exchange_code": exchange,
+        }
+        if option_contract is not None:
+            request_args.update(
+                {
+                    "expiry_date": self._format_quote_expiry(option_contract.expiry),
+                    "product_type": "options",
+                    "right": self._format_breeze_right(option_contract.option_type),
+                    "strike_price": str(option_contract.strike),
+                }
+            )
+            payload["option_contract"] = {
+                "expiry": option_contract.expiry.isoformat(),
+                "strike": option_contract.strike,
+                "option_type": option_contract.option_type.value,
+            }
+        self.audit.log_request("get_quote", "GET", payload)
         start = time.monotonic()
 
         try:
-            response = self._client.get_quotes(stock_code=symbol, exchange_code=exchange)
+            response = self._client.get_quotes(**request_args)
             latency = (time.monotonic() - start) * 1000
             self.audit.log_response("get_quote", 200, response or {}, latency)
             return response or {}
@@ -369,17 +408,71 @@ class BreezeAdapter:
             ProductType.MIS: "margin",
             ProductType.NRML: "futures",
         }
+        if order.option_type is not None:
+            product = "options"
+        elif order.expiry is not None:
+            product = "futures"
+        else:
+            product = product_map.get(order.product_type, "cash")
 
         params: dict[str, Any] = {
             "stock_code": order.symbol,
             "exchange_code": order.exchange.value,
             "action": side_map.get(order.side, "buy"),
             "order_type": type_map.get(order.order_type, "market"),
-            "product": product_map.get(order.product_type, "cash"),
+            "product": product,
             "quantity": str(order.quantity),
         }
         if order.limit_price is not None:
             params["price"] = str(order.limit_price)
         if order.trigger_price is not None:
             params["stoploss"] = str(order.trigger_price)
+        if order.expiry is not None:
+            params["expiry_date"] = BreezeAdapter._format_order_expiry(order.expiry)
+        if order.option_type is not None:
+            params["right"] = BreezeAdapter._format_breeze_right(order.option_type)
+            params["strike_price"] = str(order.strike or 0)
         return params
+
+    @staticmethod
+    def _format_breeze_right(option_type: OptionType) -> str:
+        return "call" if option_type is OptionType.CE else "put"
+
+    @staticmethod
+    def _format_order_expiry(expiry: date) -> str:
+        return f"{expiry.isoformat()}T07:00:00.000Z"
+
+    @staticmethod
+    def _format_quote_expiry(expiry: date) -> str:
+        return f"{expiry.isoformat()}T06:00:00.000Z"
+
+    @staticmethod
+    def _parse_product_type(
+        value: Any,
+        *,
+        option_type: OptionType | None = None,
+    ) -> ProductType:
+        if isinstance(value, ProductType):
+            return value
+        normalized = str(value or "").strip().upper()
+        if normalized in {"CNC", "CASH"}:
+            return ProductType.CNC
+        if normalized in {"MIS", "MARGIN"}:
+            return ProductType.MIS
+        if normalized in {"NRML", "FUTURES", "OPTIONS"}:
+            return ProductType.NRML
+        if option_type is not None:
+            return ProductType.NRML
+        return ProductType.CNC
+
+
+def _optional_float(value: Any) -> float | None:
+    if value is None or value == "":
+        return None
+    return float(value)
+
+
+def _optional_int(value: Any) -> int | None:
+    if value is None or value == "":
+        return None
+    return int(float(value))

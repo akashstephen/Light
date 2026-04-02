@@ -17,6 +17,7 @@ import pyarrow.parquet as pq
 from light.core.errors import ConfigError, DataError
 from light.core.types import OptionContract, OptionType, QCReport, coerce_option_type
 from light.data.breeze_historical import (
+    DEFAULT_BREEZE_REQUEST_SLEEP_SECONDS,
     SUPPORTED_BREEZE_INTERVAL,
     _coerce_float,
     _coerce_int,
@@ -76,14 +77,25 @@ def resolve_breeze_option_plans(
     underlyings: Sequence[str],
     master_file: Path | str = DEFAULT_OPTIONS_MASTER_FILE,
     expiries: Sequence[date] | None = None,
+    upcoming_expiries: int | None = None,
+    expiry_reference_date: date | None = None,
     option_types: Sequence[str] | None = None,
     limit: int | None = None,
+    data_dir: Path | str = "data",
+    resume_existing: bool = False,
+    resume_overlap_days: int = 0,
 ) -> list[BreezeOptionPlan]:
     """Resolve master entries into Breeze option-contract pull plans."""
     if end < start:
         raise ValueError("end date must be on or after start date")
     if limit is not None and limit <= 0:
         raise ValueError("limit must be positive")
+    if upcoming_expiries is not None and upcoming_expiries <= 0:
+        raise ValueError("upcoming_expiries must be positive")
+    if expiries and upcoming_expiries is not None:
+        raise ValueError("expiries and upcoming_expiries are mutually exclusive")
+    if resume_overlap_days < 0:
+        raise ValueError("resume_overlap_days must be non-negative")
 
     normalized_underlyings = [
         normalize_options_underlying(underlying) for underlying in underlyings if underlying.strip()
@@ -98,6 +110,15 @@ def resolve_breeze_option_plans(
 
     master = OptionsMaster(master_path)
     expiry_filter = set(expiries or ())
+    upcoming_expiry_filter: dict[str, set[date]] = {}
+    if upcoming_expiries is not None:
+        reference_date = expiry_reference_date or end
+        upcoming_expiry_filter = {
+            underlying: set(
+                master.list_expiries(underlying, on_or_after=reference_date)[:upcoming_expiries]
+            )
+            for underlying in normalized_underlyings
+        }
     option_type_filter = {
         normalized
         for normalized in (coerce_option_type(option_type) for option_type in option_types or ())
@@ -107,8 +128,11 @@ def resolve_breeze_option_plans(
     plans: list[BreezeOptionPlan] = []
     seen: set[str] = set()
     for underlying in normalized_underlyings:
+        allowed_expiries = upcoming_expiry_filter.get(underlying)
         for contract in master.all_contracts(underlying=underlying):
             if contract.contract_key in seen:
+                continue
+            if allowed_expiries is not None and contract.expiry not in allowed_expiries:
                 continue
             if expiry_filter and contract.expiry not in expiry_filter:
                 continue
@@ -126,6 +150,13 @@ def resolve_breeze_option_plans(
                 )
             )
 
+    if resume_existing:
+        plans = _resume_option_plans_from_existing_data(
+            plans=plans,
+            data_dir=Path(data_dir),
+            overlap_days=resume_overlap_days,
+        )
+
     plans.sort(
         key=lambda plan: (
             plan.contract.underlying,
@@ -142,6 +173,95 @@ def resolve_breeze_option_plans(
     return plans
 
 
+def option_expiry_parquet_path(
+    data_dir: Path | str,
+    *,
+    underlying: str,
+    expiry: date,
+) -> Path:
+    """Return the canonical Parquet path for one underlying/expiry chain file."""
+    return (
+        Path(data_dir)
+        / "clean"
+        / "options"
+        / options_underlying_dirname(underlying)
+        / str(expiry.year)
+        / f"{expiry.isoformat()}.parquet"
+    )
+
+
+def _resume_option_plans_from_existing_data(
+    *,
+    plans: Sequence[BreezeOptionPlan],
+    data_dir: Path,
+    overlap_days: int,
+) -> list[BreezeOptionPlan]:
+    if overlap_days < 0:
+        raise ValueError("overlap_days must be non-negative")
+
+    existing_last_dates = _load_existing_option_last_dates(
+        data_dir=data_dir,
+        contracts=[plan.contract for plan in plans],
+    )
+    resumed: list[BreezeOptionPlan] = []
+    for plan in plans:
+        existing_last_date = existing_last_dates.get(plan.contract.contract_key)
+        if existing_last_date is None:
+            resumed.append(plan)
+            continue
+
+        resume_start = existing_last_date + timedelta(days=1 - overlap_days)
+        effective_start = max(plan.start_date, resume_start)
+        if effective_start <= plan.end_date:
+            resumed.append(
+                BreezeOptionPlan(
+                    contract=plan.contract,
+                    start_date=effective_start,
+                    end_date=plan.end_date,
+                )
+            )
+    return resumed
+
+
+def _load_existing_option_last_dates(
+    *,
+    data_dir: Path,
+    contracts: Sequence[OptionContract],
+) -> dict[str, date]:
+    contracts_by_path: dict[Path, set[str]] = {}
+    for contract in contracts:
+        parquet_path = option_expiry_parquet_path(
+            data_dir,
+            underlying=contract.underlying,
+            expiry=contract.expiry,
+        )
+        contracts_by_path.setdefault(parquet_path, set()).add(contract.contract_key)
+
+    existing_last_dates: dict[str, date] = {}
+    for parquet_path, contract_keys in contracts_by_path.items():
+        if not parquet_path.exists():
+            continue
+        try:
+            existing_df = pd.read_parquet(parquet_path, columns=["contract_key", "date"])
+        except Exception as exc:
+            msg = f"Unable to inspect existing options data at {parquet_path}"
+            raise DataError(msg) from exc
+        if existing_df.empty:
+            continue
+        existing_df = existing_df[existing_df["contract_key"].isin(contract_keys)].copy()
+        if existing_df.empty:
+            continue
+        existing_df["date"] = pd.to_datetime(existing_df["date"])
+        max_dates = existing_df.groupby("contract_key")["date"].max()
+        existing_last_dates.update(
+            {
+                str(contract_key): timestamp.date()
+                for contract_key, timestamp in max_dates.items()
+            }
+        )
+    return existing_last_dates
+
+
 class BreezeOptionsHistoricalIngester(DataIngester):
     """Downloads Breeze daily options history into canonical per-expiry Parquet."""
 
@@ -153,7 +273,7 @@ class BreezeOptionsHistoricalIngester(DataIngester):
         env_file: Path | str | None = None,
         breeze_client: Any = None,
         client_factory: Callable[[str], Any] | None = None,
-        request_sleep_seconds: float = 0.25,
+        request_sleep_seconds: float = DEFAULT_BREEZE_REQUEST_SLEEP_SECONDS,
     ) -> None:
         super().__init__(data_dir)
         if request_sleep_seconds < 0:
@@ -509,12 +629,10 @@ class BreezeOptionsHistoricalIngester(DataIngester):
         if not isinstance(expiry, date):
             msg = f"Invalid expiry type in options record: {type(expiry).__name__}"
             raise DataError(msg)
-        underlying = str(record["underlying"])
-        return (
-            self.options_dir
-            / options_underlying_dirname(underlying)
-            / str(expiry.year)
-            / f"{expiry.isoformat()}.parquet"
+        return option_expiry_parquet_path(
+            self.data_dir,
+            underlying=str(record["underlying"]),
+            expiry=expiry,
         )
 
 

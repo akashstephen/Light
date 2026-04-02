@@ -173,9 +173,17 @@ class OptionsMaster:
             ),
         )
 
-    def list_expiries(self, underlying: str) -> list[date]:
+    def list_expiries(
+        self,
+        underlying: str,
+        *,
+        on_or_after: date | None = None,
+    ) -> list[date]:
         """List all expiries known for an underlying."""
-        return sorted({contract.expiry for contract in self.all_contracts(underlying=underlying)})
+        expiries = {contract.expiry for contract in self.all_contracts(underlying=underlying)}
+        if on_or_after is not None:
+            expiries = {expiry for expiry in expiries if expiry >= on_or_after}
+        return sorted(expiries)
 
     def lookup(
         self,

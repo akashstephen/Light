@@ -38,6 +38,8 @@ DEFAULT_BREEZE_MASTER_FILE = Path("config/instruments/symbol_master.json")
 SUPPORTED_BREEZE_INTERVAL = "1day"
 SUPPORTED_BREEZE_EXCHANGES = frozenset({"NSE", "BSE"})
 SUPPORTED_BREEZE_PRODUCT_TYPE = "cash"
+DEFAULT_BREEZE_RATE_LIMIT_PER_MINUTE = 100
+DEFAULT_BREEZE_REQUEST_SLEEP_SECONDS = 0.75
 
 
 @dataclass(frozen=True, slots=True)
@@ -301,7 +303,7 @@ class BreezeHistoricalIngester(DataIngester):
         env_file: Path | str | None = None,
         breeze_client: Any = None,
         client_factory: Callable[[str], Any] | None = None,
-        request_sleep_seconds: float = 0.25,
+        request_sleep_seconds: float = DEFAULT_BREEZE_REQUEST_SLEEP_SECONDS,
     ) -> None:
         super().__init__(data_dir)
         if request_sleep_seconds < 0:

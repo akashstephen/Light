@@ -256,6 +256,17 @@ scripts/sync_gcp_data.sh <instance> <zone> ~/Light .
 The VM checkout can be a copied source tree rather than a git clone; the sync
 script only needs the repository files and generated data under `~/Light`.
 
+For a first real-data local validation run after sync, use:
+
+```bash
+scripts/run_nifty_options_validation.sh
+```
+
+That runner loads the nearest available local Nifty expiry, picks a liquid CE
+vertical spread from the synced chain, and runs a next-bar call-spread
+backtest. It is an **infrastructure validation** run for the local options path,
+not a production alpha strategy.
+
 That copies:
 
 - `data/clean/`

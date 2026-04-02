@@ -19,6 +19,7 @@ if TYPE_CHECKING:
         BrokerPosition,
         CostBreakdown,
         IngestionResult,
+        InstrumentType,
         OptionContract,
         Order,
         PortfolioState,
@@ -117,7 +118,7 @@ class CostEngineProtocol(Protocol):
         quantity: int,
         buy_price: float,
         sell_price: float,
-        instrument_type: str,
+        instrument_type: InstrumentType,
     ) -> CostBreakdown: ...
 
 

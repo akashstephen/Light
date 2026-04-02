@@ -108,6 +108,18 @@ not modeled yet. Grouped short option legs are therefore supported only in
 research/backtest portfolio flows today; paper/live execution remains on the
 long-only tracking path until the dedicated options paper/live slice lands.
 
+For synced real Nifty options data, the repository also includes a local
+validation runner:
+
+```bash
+scripts/run_nifty_options_validation.sh
+```
+
+It loads the nearest locally available Nifty expiry, selects a liquid CE call
+spread, and runs a deterministic infrastructure backtest so the
+Parquet -> `DataStore` -> `BacktestEngine` path can be validated on real Breeze
+data before strategy research starts.
+
 ### Key Internal Behaviors
 
 | Method | Behavior |

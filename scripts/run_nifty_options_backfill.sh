@@ -55,6 +55,7 @@ ARGS=(
   --resume-existing
   --resume-overlap-days "$RESUME_OVERLAP_DAYS"
   --sleep-seconds "$SLEEP_SECONDS"
+  --allow-empty-contracts
 )
 
 if [[ -n "$UPCOMING_EXPIRIES" ]]; then

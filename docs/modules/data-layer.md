@@ -575,6 +575,7 @@ security-master archive, then runs the Breeze historical collector with:
 
 - `--resume-existing` so partially completed runs continue from existing Parquet coverage,
 - `--resume-overlap-days 1` so the latest stored day is refreshed on reruns,
+- `--allow-empty-contracts` so deep OTM or untraded listed strikes do not abort the run,
 - a default 365-day backfill window for currently listed contracts, and
 - `--sleep-seconds 0.75` to stay below ICICI's published `100 API calls per minute` limit.
 

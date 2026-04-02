@@ -54,6 +54,7 @@ def bootstrap_breeze_options_history(
     request_sleep_seconds: float = DEFAULT_BREEZE_REQUEST_SLEEP_SECONDS,
     resume_existing: bool = False,
     resume_overlap_days: int = 0,
+    empty_result_is_error: bool = True,
     run_qc: bool = True,
     ingester: BreezeOptionsHistoricalIngester | None = None,
 ) -> BreezeOptionsBootstrapReport:
@@ -90,6 +91,7 @@ def bootstrap_breeze_options_history(
             plan.start_date,
             plan.end_date,
             chunk_days=chunk_days,
+            empty_result_is_error=empty_result_is_error,
         )
         for plan in option_plans
     ]
@@ -219,6 +221,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
+        "--allow-empty-contracts",
+        action="store_true",
+        help="Treat contracts with no returned bars as skips instead of hard failures",
+    )
+    parser.add_argument(
         "--skip-qc",
         action="store_true",
         help="Skip post-ingestion quality checks",
@@ -241,6 +248,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             request_sleep_seconds=args.sleep_seconds,
             resume_existing=args.resume_existing,
             resume_overlap_days=args.resume_overlap_days,
+            empty_result_is_error=not args.allow_empty_contracts,
             run_qc=not args.skip_qc,
         )
     except (ConfigError, DataError, ValueError) as exc:

@@ -233,6 +233,7 @@ By default it:
 - refreshes `config/instruments/options_master.json` from ICICI's daily security master,
 - backfills up to 365 calendar days of history for all currently listed Nifty contracts,
 - resumes from any existing Parquet coverage so interrupted runs can continue safely, and
+- tolerates empty deep-OTM/untraded contracts so wide historical backfills do not stop early, and
 - sleeps `0.75` seconds between API calls to stay under ICICI's published
   `100 API calls per minute` limit.
 

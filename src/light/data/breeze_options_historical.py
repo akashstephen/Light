@@ -297,6 +297,7 @@ class BreezeOptionsHistoricalIngester(DataIngester):
         chunk_days: int = 365,
         interval: str = SUPPORTED_BREEZE_INTERVAL,
         product_type: str = SUPPORTED_BREEZE_OPTIONS_PRODUCT_TYPE,
+        empty_result_is_error: bool = True,
     ) -> BreezeOptionsHistoricalIngestionResult:
         """Download daily history for a single listed option contract."""
         if end < start:
@@ -390,7 +391,7 @@ class BreezeOptionsHistoricalIngester(DataIngester):
 
         if records:
             self._write_records(records)
-        else:
+        elif empty_result_is_error:
             errors.append(
                 "No historical data returned for "
                 f"{contract.contract_key} between {start.isoformat()} "

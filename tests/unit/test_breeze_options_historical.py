@@ -132,6 +132,44 @@ class TestBreezeOptionsHistoricalIngester:
             contract.contract_key,
         ]
 
+    def test_can_treat_empty_history_as_non_fatal(self, tmp_path: Path) -> None:
+        contract = OptionContract(
+            underlying="NIFTY",
+            expiry=date(2025, 2, 27),
+            strike=23000.0,
+            option_type=OptionType.CE,
+            lot_size=25,
+        )
+        client = FakeBreezeClient(
+            {
+                (
+                    "NIFTY",
+                    "2025-01-01T00:00:00.000Z",
+                    "2025-01-02T23:59:59.000Z",
+                    "2025-02-27T07:00:00.000Z",
+                    "call",
+                    "23000",
+                ): _make_history_response("NIFTY", []),
+            }
+        )
+        ingester = BreezeOptionsHistoricalIngester(
+            tmp_path,
+            breeze_client=client,
+            request_sleep_seconds=0.0,
+        )
+
+        result = ingester.ingest_contract_history(
+            contract,
+            date(2025, 1, 1),
+            date(2025, 1, 2),
+            chunk_days=10,
+            empty_result_is_error=False,
+        )
+
+        assert result.success
+        assert result.records_ingested == 0
+        assert len(result.raw_files) == 1
+
     def test_resolve_plans_filters_master_contracts(self, tmp_path: Path) -> None:
         master_file = tmp_path / "options_master.json"
         master = OptionsMaster(master_file)

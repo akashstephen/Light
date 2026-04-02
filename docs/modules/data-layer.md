@@ -527,7 +527,9 @@ uv run python -m light.data.icici_options_master \
 The importer reads `FONSEScripMaster.txt`, keeps `OPTIDX` rows, uses ICICI
 `ShortName` as Light's canonical underlying, and preserves historical contracts
 already present in the local master so expired options remain available for
-backtests.
+backtests. Reruns stamp `listing_status`, `first_seen_on`, and `last_seen_on`;
+contracts no longer listed by ICICI remain in the registry with
+`listing_status=preserved`.
 
 A fresh bootstrap only includes contracts that ICICI currently lists. Keeping
 `config/instruments/options_master.json` under version control is therefore
@@ -576,12 +578,18 @@ security-master archive, then runs the Breeze historical collector with:
 - `--resume-existing` so partially completed runs continue from existing Parquet coverage,
 - `--resume-overlap-days 1` so the latest stored day is refreshed on reruns,
 - `--allow-empty-contracts` so deep OTM or untraded listed strikes do not abort the run,
-- a default 365-day backfill window for currently listed contracts, and
+- a default 365-day backfill window across the contracts already tracked in
+  `options_master.json`, including preserved expiries, and
 - `--sleep-seconds 0.75` to stay below ICICI's published `100 API calls per minute` limit.
 
 Set `LIGHT_NIFTY_BACKFILL_DAYS`, `LIGHT_NIFTY_START`, `LIGHT_NIFTY_END`, or
 `LIGHT_NIFTY_UPCOMING_EXPIRIES` in the VM environment when you need a narrower
 historical slice.
+
+For routine archive-maintenance runs, `LIGHT_NIFTY_EXPIRY_LOOKBACK_DAYS=<N>` can
+keep the VM focused on recent and future expiries while the canonical
+`options_master.json` still preserves older expired contracts for local
+research.
 
 #### `save_adjustment_factors`
 

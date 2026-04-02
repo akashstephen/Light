@@ -150,8 +150,24 @@ class TestBootstrapMaster:
             option_type=OptionType.CE,
             lot_size=25,
         )
-        master.add_contract(existing_current, metadata={"tag": "manual"})
-        master.add_contract(historical, metadata={"tag": "historical"})
+        master.add_contract(
+            existing_current,
+            metadata={
+                "tag": "manual",
+                "first_seen_on": "2025-01-15",
+                "last_seen_on": "2025-01-15",
+                "listing_status": "preserved",
+                "preserved_on": "2025-01-31",
+            },
+        )
+        master.add_contract(
+            historical,
+            metadata={
+                "tag": "historical",
+                "first_seen_on": "2025-01-10",
+                "last_seen_on": "2025-01-10",
+            },
+        )
         master.save()
 
         archive = _write_icici_options_archive(
@@ -186,13 +202,67 @@ class TestBootstrapMaster:
             master_file=master_file,
             archive_path=archive,
             underlyings=["NIFTY"],
+            as_of_date=date(2025, 2, 1),
         )
 
+        assert report.refresh_date == date(2025, 2, 1)
         assert report.imported_contracts == 2
         assert report.merged_contracts == 1
         assert report.preserved_existing_contracts == 1
 
         reloaded = OptionsMaster(master_file)
         assert len(reloaded.all_contracts(underlying="NIFTY")) == 3
-        assert reloaded.get_metadata(existing_current)["tag"] == "manual"
-        assert reloaded.get_metadata(historical)["tag"] == "historical"
+        current_metadata = reloaded.get_metadata(existing_current)
+        assert current_metadata["tag"] == "manual"
+        assert current_metadata["first_seen_on"] == "2025-01-15"
+        assert current_metadata["last_seen_on"] == "2025-02-01"
+        assert current_metadata["listing_status"] == "listed"
+        assert "preserved_on" not in current_metadata
+
+        historical_metadata = reloaded.get_metadata(historical)
+        assert historical_metadata["tag"] == "historical"
+        assert historical_metadata["first_seen_on"] == "2025-01-10"
+        assert historical_metadata["last_seen_on"] == "2025-01-10"
+        assert historical_metadata["listing_status"] == "preserved"
+        assert historical_metadata["preserved_on"] == "2025-02-01"
+
+    def test_stamps_listing_tracking_metadata_for_new_contracts(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        master_file = tmp_path / "options_master.json"
+        archive = _write_icici_options_archive(
+            tmp_path / "SecurityMaster.zip",
+            [
+                {
+                    "Token": "2001",
+                    "InstrumentName": "OPTIDX",
+                    "ShortName": "NIFTY",
+                    "ExpiryDate": "27-Feb-2025",
+                    "StrikePrice": "23000",
+                    "OptionType": "CE",
+                    "LotSize": "25",
+                    "CompanyName": "NIFTY 50",
+                    "ExchangeCode": "NIFTY 50",
+                }
+            ],
+        )
+
+        ICICIOptionsMasterImporter().bootstrap_master(
+            master_file=master_file,
+            archive_path=archive,
+            underlyings=["NIFTY"],
+            as_of_date=date(2025, 2, 1),
+        )
+
+        contract = OptionsMaster(master_file).lookup(
+            "NIFTY",
+            date(2025, 2, 27),
+            23000.0,
+            OptionType.CE,
+        )
+        metadata = OptionsMaster(master_file).get_metadata(contract)
+        assert metadata["first_seen_on"] == "2025-02-01"
+        assert metadata["last_seen_on"] == "2025-02-01"
+        assert metadata["listing_status"] == "listed"
+        assert "preserved_on" not in metadata

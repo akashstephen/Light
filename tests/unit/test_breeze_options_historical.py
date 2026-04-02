@@ -245,6 +245,37 @@ class TestBreezeOptionsHistoricalIngester:
             date(2025, 2, 27),
         ]
 
+    def test_resolve_plans_can_filter_to_recent_and_future_expiries(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        master_file = tmp_path / "options_master.json"
+        master = OptionsMaster(master_file)
+        for expiry in (date(2025, 1, 30), date(2025, 2, 13), date(2025, 2, 27)):
+            master.add_contract(
+                OptionContract(
+                    underlying="NIFTY",
+                    expiry=expiry,
+                    strike=23000.0,
+                    option_type=OptionType.CE,
+                    lot_size=25,
+                )
+            )
+        master.save()
+
+        plans = resolve_breeze_option_plans(
+            start=date(2025, 1, 1),
+            end=date(2025, 2, 28),
+            underlyings=["NIFTY"],
+            master_file=master_file,
+            expiry_on_or_after=date(2025, 2, 1),
+        )
+
+        assert sorted({plan.contract.expiry for plan in plans}) == [
+            date(2025, 2, 13),
+            date(2025, 2, 27),
+        ]
+
     def test_resolve_plans_resume_from_existing_data(self, tmp_path: Path) -> None:
         master_file = tmp_path / "options_master.json"
         master = OptionsMaster(master_file)

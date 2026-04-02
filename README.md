@@ -1,22 +1,22 @@
 # Light
 
-A quantitative research and deployment platform for Indian equity markets (NSE/BSE).
+A quantitative research and deployment platform for Indian equity and index-options markets (NSE/BSE/NFO).
 
 [![CI](https://github.com/akashstephen/Light/actions/workflows/ci.yml/badge.svg)](https://github.com/akashstephen/Light/actions/workflows/ci.yml)
 
 ## What is Light?
 
-Light is an end-to-end quant platform that takes a trading idea from hypothesis → backtest → paper trading → live execution on ICICI Breeze. It implements the complete Indian market cost stack (STT, GST, stamp duty, SEBI fees) and enforces no-lookahead bias by construction.
+Light is an end-to-end quant platform that takes a trading idea from hypothesis → backtest → paper trading → live execution on ICICI Breeze. It implements the complete Indian market cost stack (STT, GST, stamp duty, SEBI fees), supports contract-aware listed-options research flows, and enforces no-lookahead bias by construction.
 
 **Key features:**
 - **33 modules** across 6 phases — data, backtest, execution, portfolio, intraday/options, and autonomous research
 - **Mode-agnostic strategies** — same `on_data()` runs in backtest, paper, and live
 - **No lookahead by construction** — orders fill at next bar's open
 - **Full Indian cost model** — STT by instrument/side, GST on fees only, stamp duty buy-only
-- **Options & intraday** — Greeks engine, IV surface, intraday pipeline, market digital twin
+- **Options & intraday** — listed-options masters, Breeze options collectors, contract-aware daily backtests, grouped multi-leg research sleeves, weekly-options intraday pipeline, Greeks, and IV surface tooling
 - **Autonomous research** — hypothesis discovery, alpha genome search, strategy cemetery
 - **Interactive dashboard** — Dash/Plotly UI with 6 pages (research, strategies, trading, risk, system)
-- **859+ tests** with strict mypy, ruff linting, and CI on every push
+- **1085+ tests** with strict mypy, ruff linting, and CI on every push
 
 ## Quick Start
 
@@ -24,7 +24,7 @@ Light is an end-to-end quant platform that takes a trading idea from hypothesis 
 # Install
 git clone https://github.com/akashstephen/Light.git
 cd Light
-uv sync --extra dev
+uv sync --extra broker --extra alerts --extra dashboard --extra dev
 
 # Verify
 uv run ruff check src/ tests/
@@ -37,6 +37,15 @@ uv run python -m light.dashboard.app
 ```
 
 See [Getting Started](docs/getting-started.md) for a full tutorial including your first backtest.
+
+## Real-Data Operating Model
+
+- **Local git clone = source of truth** for code, commits, and pushes.
+- **Breeze-whitelisted VM = source-only collector** running a copied `~/Light`
+  checkout; GitHub auth is intentionally unnecessary there.
+- **Canonical data syncs back locally** via `scripts/sync_gcp_data.sh` so
+  research and backtests can run on the iMac against the same Parquet layouts
+  the VM produced.
 
 ## Architecture
 

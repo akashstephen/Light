@@ -13,6 +13,8 @@ from light.core.types import (
     BrokerPosition,
     CostBreakdown,
     Exchange,
+    OptionContract,
+    OptionType,
     Order,
     OrderStatus,
     PortfolioState,
@@ -92,7 +94,12 @@ class FakeBroker:
     def get_order_status(self, broker_order_id: str) -> BrokerOrder:
         return BrokerOrder(broker_order_id=broker_order_id, status=OrderStatus.FILLED)
 
-    def get_quote(self, symbol: str, exchange: str) -> dict[str, object]:
+    def get_quote(
+        self,
+        symbol: str,
+        exchange: str,
+        option_contract: OptionContract | None = None,
+    ) -> dict[str, object]:
         return {"ltp": self.fill_price, "symbol": symbol}
 
     def subscribe_quotes(self, symbols: list[str], callback: object) -> None:
@@ -165,6 +172,8 @@ class FakePositionTracker:
         price: float,
         strategy_id: str = "",
         cost: float = 0.0,
+        option_contract: OptionContract | None = None,
+        position_group_id: str = "",
     ) -> Position:
         pos = Position(
             symbol=symbol,
@@ -172,12 +181,25 @@ class FakePositionTracker:
             avg_price=price,
             current_price=price,
             strategy_id=strategy_id,
+            option_contract=option_contract,
+            position_group_id=position_group_id,
         )
-        self._positions[symbol] = pos
+        self._positions[pos.position_key] = pos
         return pos
 
-    def get_position(self, symbol: str) -> Position | None:
-        return self._positions.get(symbol)
+    def get_position(
+        self,
+        symbol: str,
+        option_contract: OptionContract | None = None,
+        position_group_id: str = "",
+    ) -> Position | None:
+        base_key = option_contract.contract_key if option_contract is not None else symbol
+        key = (
+            f"{base_key}::{position_group_id}"
+            if position_group_id
+            else base_key
+        )
+        return self._positions.get(key)
 
     def get_all_positions(self) -> list[Position]:
         return list(self._positions.values())
@@ -412,6 +434,40 @@ class TestHappyPath:
         assert pos is not None
         assert pos.quantity == 10
         assert pos.avg_price == 2500.0
+
+    def test_option_order_maps_contract_fields_to_broker(self) -> None:
+        engine, broker, _, tracker, *_ = _build_engine()
+        contract = OptionContract(
+            underlying="NIFTY",
+            expiry=date(2025, 2, 27),
+            strike=23000.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+
+        report = engine.process_signals(
+            [
+                _make_order(
+                    symbol="NIFTY",
+                    quantity=50,
+                    limit_price=120.0,
+                    option_contract=contract,
+                )
+            ],
+            _make_portfolio(),
+        )[0]
+
+        assert report.accepted is True
+        broker_order = broker.placed_orders[0]
+        assert broker_order.exchange is Exchange.NFO
+        assert broker_order.product_type is ProductType.NRML
+        assert broker_order.expiry == contract.expiry
+        assert broker_order.strike == contract.strike
+        assert broker_order.option_type is contract.option_type
+        position = tracker.get_position("NIFTY", contract)
+        assert position is not None
+        assert position.option_contract == contract
 
     def test_cost_computed_on_fill(self) -> None:
         cost = CostBreakdown(

@@ -9,7 +9,9 @@ from light.core.constants import (
     MARKET_CLOSE,
     MARKET_OPEN,
     NSE_HOLIDAYS,
+    get_nifty_weekly_expiry,
     is_trading_day,
+    previous_trading_day,
 )
 
 
@@ -45,3 +47,17 @@ class TestTradingDay:
 
     def test_holidays_set_is_not_empty(self) -> None:
         assert len(NSE_HOLIDAYS) >= 10
+
+
+class TestNiftyWeeklyExpiry:
+    def test_previous_trading_day_skips_holiday_and_weekend(self) -> None:
+        assert previous_trading_day(datetime.date(2026, 4, 6)) == datetime.date(2026, 4, 1)
+
+    def test_weekly_expiry_is_same_week_thursday(self) -> None:
+        assert get_nifty_weekly_expiry(datetime.date(2026, 1, 5)) == datetime.date(2026, 1, 8)
+
+    def test_weekly_expiry_moves_friday_to_next_week(self) -> None:
+        assert get_nifty_weekly_expiry(datetime.date(2026, 1, 9)) == datetime.date(2026, 1, 15)
+
+    def test_weekly_expiry_rolls_holiday_to_previous_trading_day(self) -> None:
+        assert get_nifty_weekly_expiry(datetime.date(2026, 4, 1)) == datetime.date(2026, 4, 1)

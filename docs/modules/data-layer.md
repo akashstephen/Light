@@ -4,6 +4,7 @@
 
 - [DataStore (`light.data.store`)](#datastore)
 - [DataIngester (`light.data.ingester`)](#dataingester)
+- [BreezeHistoricalIngester (`light.data.breeze_historical`)](#breezehistoricalingester)
 - [SymbolMaster (`light.data.symbol_master`)](#symbolmaster)
 - [UniverseManager (`light.data.universe_manager`)](#universemanager)
 - [CostEngine (`light.costs.engine`)](#costengine)
@@ -27,6 +28,10 @@ flowchart LR
     Bootstrap --> Raw["data/raw/<br/>YYYY-MM-DD.csv"]
     Bootstrap --> OHLCV["data/clean/ohlcv/equity/<br/>YYYY.parquet"]
 
+    Breeze["ICICI Breeze historical API"] --> BreezeBootstrap["light.data.bootstrap_breeze_ohlcv<br/>/ BreezeHistoricalIngester"]
+    BreezeBootstrap --> BreezeRaw["data/raw/breeze/ohlcv/equity/<br/>{symbol}/{start}_{end}.json"]
+    BreezeBootstrap --> OHLCV
+
     Universe["data/clean/universes/<br/>point-in-time parquet"] --> UniverseMgr["UniverseManager"]
 
     Master --> Consumers["Backtest, research,<br/>and execution modules"]
@@ -41,7 +46,7 @@ flowchart LR
 **Module:** `light.data.store`
 **Implements:** `DataStoreProtocol`
 
-Read-only interface to cleaned market data backed by Parquet files and DuckDB queries. Provides zero-copy analytical access to equity OHLCV, futures chains, and India VIX series.
+Read-only interface to cleaned market data backed by Parquet files and DuckDB queries. Provides zero-copy analytical access to equity OHLCV, futures chains, listed options chains, and India VIX series.
 
 ### Data Layout
 
@@ -49,7 +54,7 @@ Read-only interface to cleaned market data backed by Parquet files and DuckDB qu
 |---|---|
 | Equity OHLCV | `data/clean/ohlcv/equity/{YYYY}.parquet` |
 | Futures | `data/clean/futures/{underlying}/{YYYY}.parquet` |
-| Options | `data/clean/options/{underlying}/{YYYY}/{expiry}.parquet` |
+| Options | `data/clean/options/{underlying_slug}/{YYYY}/{expiry}.parquet` |
 | VIX | `data/clean/vix/{YYYY}.parquet` |
 
 ### Constructor
@@ -118,6 +123,41 @@ def get_futures_chain(
 ```
 
 Retrieve futures contract data for an underlying across a date range.
+
+#### `get_options_chain`
+
+```python
+def get_options_chain(
+    self,
+    underlying: str,
+    start_date: date,
+    end_date: date,
+    *,
+    expiry: date | None = None,
+    option_type: str | None = None,
+) -> pd.DataFrame
+```
+
+Retrieve canonical listed-options chain rows for an underlying across a date
+range. Reads from `data/clean/options/{underlying_slug}/{YYYY}/{expiry}.parquet`
+and validates duplicate contract/date rows, expiry consistency, strike
+positivity, and lot-size presence before returning data. The returned frame is
+directly usable as `BacktestEngine.run(...)` input for daily single-leg listed
+options backtests.
+
+#### `list_options_expiries`
+
+```python
+def list_options_expiries(
+    self,
+    underlying: str,
+    start_date: date,
+    end_date: date,
+) -> list[date]
+```
+
+List distinct expiries available for an underlying within the requested date
+range.
 
 #### `get_vix`
 
@@ -244,6 +284,104 @@ class BhavcopyDownloader:
 ```
 
 `download` fetches the bhavcopy CSV content for a given date. Raises `DataError` on HTTP or parsing failures.
+
+---
+
+## BreezeHistoricalIngester
+
+**Module:** `light.data.breeze_historical`
+
+Downloads Breeze daily cash-equity history, archives raw request/response payloads,
+and writes the same canonical yearly equity Parquet files used by `DataStore`.
+This is intended for environments where historical data access must originate from
+a Breeze-whitelisted host, but the downstream research workflow should stay
+provider-agnostic.
+
+### Supported Scope
+
+- Interval: `1day`
+- Product type: `cash`
+- Exchanges: `NSE`, `BSE`
+- Output: `data/clean/ohlcv/equity/{YYYY}.parquet`
+
+Intraday, futures, and options pulls are intentionally out of scope for this
+bootstrap because their storage layouts differ from the current Phase 1 equity
+data store.
+
+### Credentials
+
+The ingester loads credentials from process environment variables:
+
+- `BREEZE_API_KEY`
+- `BREEZE_API_SECRET`
+- `BREEZE_SESSION_TOKEN` (preferred) or fallback `BREEZE_API_SESSION`
+
+If `/etc/light/breeze.env` exists, it is loaded automatically before consulting
+the process environment. CLI callers can also pass a custom `--env-file`.
+`BREEZE_SESSION_TOKEN` should be the `Success.session_token` returned by the
+`customerdetails` HTTP response and is preferred for unattended collection.
+`BREEZE_API_SESSION` remains supported as a fallback login-exchange token.
+
+### Raw Audit Trail
+
+Each Breeze request is archived before normalization under:
+
+```text
+data/raw/breeze/ohlcv/equity/{symbol}/{start}_{end}.json
+```
+
+The raw file stores the request payload, the broker response, and a
+`requested_at` timestamp.
+
+### Historical Bootstrap Runner
+
+```bash
+uv run --extra broker python -m light.data.bootstrap_breeze_ohlcv \
+  --all-symbols \
+  --master-file config/instruments/symbol_master.json \
+  --start 2024-01-01 \
+  --end 2024-12-31 \
+  --data-dir data
+```
+
+For targeted smoke runs, pass explicit symbols instead:
+
+```bash
+uv run --extra broker python -m light.data.bootstrap_breeze_ohlcv \
+  --symbols RELIANCE INFY \
+  --start 2025-01-01 \
+  --end 2025-03-31 \
+  --data-dir data
+```
+
+The command splits long ranges into chunked Breeze requests, rewrites the yearly
+Parquet files with `(symbol, date)` deduplication, runs the shared OHLCV quality
+checks by default, and exits non-zero when any symbol pull fails or QC fails.
+
+### VM Automation Wrappers
+
+The repository includes `scripts/run_breeze_history_job.sh` and
+`scripts/run_breeze_options_job.sh`. Both wrappers source `~/.config/light/breeze.env`
+first, then `/etc/light/breeze.env` (or `$BREEZE_ENV_FILE` when overridden),
+before executing the corresponding Breeze bootstrap module. This keeps VM
+schedulers such as `systemd` or cron from needing to embed secrets directly in
+command lines.
+
+### Syncing Data Back to the Research Machine
+
+Use `scripts/sync_gcp_data.sh <instance> <zone> [remote-root] [local-root]` on
+the iMac to copy:
+
+- `data/clean/`
+- `data/raw/breeze/`
+- `config/instruments/symbol_master.json`
+- `config/instruments/options_master.json`
+
+from the GCP collector VM into the local repo checkout. This keeps the VM as the
+network-restricted acquisition host while local research continues against the
+same canonical Parquet layout.
+The remote `~/Light` directory can be a copied source-only checkout; Git
+metadata is not required for the data sync itself.
 
 ---
 
@@ -374,6 +512,56 @@ delisting dates when the ICICI file leaves those fields blank.
 > **Important:** This bootstrap is enough to close the immediate symbol-identity
 > gap for equity backtests, but it does **not** populate sector/industry,
 > corporate-action history, or point-in-time index membership.
+
+### OptionsMaster bootstrap
+
+Light can also bootstrap `config/instruments/options_master.json` for listed
+index options:
+
+```bash
+uv run python -m light.data.icici_options_master \
+  --master-file config/instruments/options_master.json \
+  --underlying NIFTY
+```
+
+The importer reads `FONSEScripMaster.txt`, keeps `OPTIDX` rows, uses ICICI
+`ShortName` as Light's canonical underlying, and preserves historical contracts
+already present in the local master so expired options remain available for
+backtests.
+
+A fresh bootstrap only includes contracts that ICICI currently lists. Keeping
+`config/instruments/options_master.json` under version control is therefore
+important: reruns merge new live contracts into the existing file so older
+expired contracts stay available for historical backtests.
+
+Once the options master exists, Breeze-backed collection can write canonical
+per-expiry chain files:
+
+```bash
+uv run --extra broker python -m light.data.bootstrap_breeze_options \
+  --underlying NIFTY \
+  --master-file config/instruments/options_master.json \
+  --start 2026-04-01 \
+  --end 2026-04-30 \
+  --data-dir data
+```
+
+For the first collector validation, start with a constrained smoke run against a
+single live expiry:
+
+```bash
+scripts/run_breeze_options_job.sh \
+  --underlying NIFTY \
+  --master-file config/instruments/options_master.json \
+  --expiry <live-expiry> \
+  --limit 2 \
+  --start 2026-04-01 \
+  --end 2026-04-02 \
+  --data-dir data \
+  --skip-qc
+```
+
+After that works, widen the date range and remove the `--limit` cap.
 
 #### `save_adjustment_factors`
 

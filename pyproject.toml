@@ -84,6 +84,13 @@ ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
 module = [
+    "breeze_connect",
+    "breeze_connect.*",
+]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = [
     "light.dashboard.app",
     "light.dashboard.components.*",
     "light.dashboard.pages.*",

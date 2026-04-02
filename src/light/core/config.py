@@ -21,6 +21,7 @@ class CostRates:
     brokerage_pct: float = 0.03
     stt_buy_pct: float = 0.0
     stt_sell_pct: float = 0.0
+    stt_exercise_pct: float = 0.0
     exchange_txn_pct: float = 0.00297
     gst_pct: float = 18.0
     stamp_duty_buy_pct: float = 0.0
@@ -95,6 +96,7 @@ class LightConfig:
     costs_options: CostRates = field(default_factory=lambda: CostRates(
         brokerage_pct=0.03,
         stt_sell_pct=0.1,
+        stt_exercise_pct=0.125,
         exchange_txn_pct=0.03503,
         stamp_duty_buy_pct=0.003,
     ))
@@ -252,6 +254,7 @@ def _validate_config(config: LightConfig) -> LightConfig:
         _validate_pct(f"{prefix}.brokerage_pct", rates.brokerage_pct)
         _validate_pct(f"{prefix}.stt_buy_pct", rates.stt_buy_pct)
         _validate_pct(f"{prefix}.stt_sell_pct", rates.stt_sell_pct)
+        _validate_pct(f"{prefix}.stt_exercise_pct", rates.stt_exercise_pct)
         _validate_pct(f"{prefix}.exchange_txn_pct", rates.exchange_txn_pct)
         _validate_pct(f"{prefix}.gst_pct", rates.gst_pct, max_value=100.0)
         _validate_pct(f"{prefix}.stamp_duty_buy_pct", rates.stamp_duty_buy_pct)

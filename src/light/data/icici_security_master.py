@@ -32,6 +32,34 @@ _SUPPORTED_EQUITY_SERIES = frozenset({"EQ", "BE"})
 _DATE_FORMATS = ("%d-%b-%Y", "%d-%m-%Y", "%Y-%m-%d", "%d/%m/%Y")
 
 
+def load_icici_security_master_archive(
+    *,
+    url: str = DEFAULT_ICICI_SECURITY_MASTER_URL,
+    timeout_s: float = 30.0,
+    archive_path: Path | str | None = None,
+) -> tuple[bytes, str]:
+    """Load the ICICI security-master archive from disk or over HTTP."""
+    if archive_path is not None:
+        path = Path(archive_path)
+        try:
+            return path.read_bytes(), str(path)
+        except OSError as exc:
+            raise DataError(f"Failed to read ICICI security master archive {path}: {exc}") from exc
+
+    try:
+        with urlopen(url, timeout=timeout_s) as response:
+            status = getattr(response, "status", 200)
+            if status != 200:
+                raise DataError(f"ICICI security master download failed with HTTP status {status}")
+            return response.read(), url
+    except HTTPError as exc:
+        raise DataError(f"ICICI security master download failed with HTTP {exc.code}") from exc
+    except URLError as exc:
+        raise DataError(f"ICICI security master download failed: {exc.reason}") from exc
+    except OSError as exc:
+        raise DataError(f"ICICI security master download failed: {exc}") from exc
+
+
 @dataclass(frozen=True, slots=True)
 class ICICISymbolImportReport:
     """Summary of a symbol-master bootstrap run."""
@@ -69,9 +97,7 @@ class ICICISecurityMasterImporter:
         master_path = Path(master_file)
 
         existing_master = SymbolMaster(master_path)
-        existing_by_isin = {
-            symbol.isin: symbol for symbol in existing_master.all_symbols()
-        }
+        existing_by_isin = {symbol.isin: symbol for symbol in existing_master.all_symbols()}
 
         merged_symbols: dict[str, Symbol] = {}
         merged_count = 0
@@ -139,33 +165,11 @@ class ICICISecurityMasterImporter:
         self,
         archive_path: Path | str | None,
     ) -> tuple[bytes, str]:
-        if archive_path is not None:
-            path = Path(archive_path)
-            try:
-                return path.read_bytes(), str(path)
-            except OSError as exc:
-                raise DataError(
-                    f"Failed to read ICICI security master archive {path}: {exc}"
-                ) from exc
-
-        try:
-            with urlopen(self._url, timeout=self._timeout_s) as response:
-                status = getattr(response, "status", 200)
-                if status != 200:
-                    raise DataError(
-                        f"ICICI security master download failed with HTTP status {status}"
-                    )
-                return response.read(), self._url
-        except HTTPError as exc:
-            raise DataError(
-                f"ICICI security master download failed with HTTP {exc.code}"
-            ) from exc
-        except URLError as exc:
-            raise DataError(
-                f"ICICI security master download failed: {exc.reason}"
-            ) from exc
-        except OSError as exc:
-            raise DataError(f"ICICI security master download failed: {exc}") from exc
+        return load_icici_security_master_archive(
+            url=self._url,
+            timeout_s=self._timeout_s,
+            archive_path=archive_path,
+        )
 
 
 def _parse_symbol_row(row: dict[str, str | None]) -> Symbol | None:

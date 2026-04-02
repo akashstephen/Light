@@ -52,6 +52,7 @@ sebi_fee_pct = 0.0001
 brokerage_pct = 0.03
 stt_buy_pct = 0.0
 stt_sell_pct = 0.1           # STT sell side on premium (Finance Act 2024, Oct 1)
+stt_exercise_pct = 0.125     # STT on intrinsic settlement for ITM expiry exercise
 exchange_txn_pct = 0.03503   # NSE options uniform rate Oct 2024: ₹35.03/lakh
 gst_pct = 18.0
 stamp_duty_buy_pct = 0.003

@@ -12,10 +12,26 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from light.core.errors import DataNotFoundError
-from light.core.types import IngestionResult, QCReport, Symbol
+from light.backtest.engine import BacktestEngine
+from light.core.errors import DataError, DataNotFoundError
+from light.core.types import (
+    BacktestConfig,
+    CostBreakdown,
+    Exchange,
+    IngestionResult,
+    InstrumentType,
+    OptionContract,
+    OptionType,
+    Order,
+    PortfolioState,
+    QCReport,
+    Side,
+    Symbol,
+    Trade,
+)
 from light.data.ingester import (
     OHLCV_SCHEMA,
+    OPTIONS_CHAIN_SCHEMA,
     BhavcopyDownloader,
     DataIngester,
 )
@@ -36,6 +52,19 @@ def _make_ohlcv_parquet(
     df = pd.DataFrame(records)
     df["date"] = pd.to_datetime(df["date"])
     table = pa.Table.from_pandas(df, schema=OHLCV_SCHEMA)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pq.write_table(table, path)
+
+
+def _make_options_parquet(
+    path: Path,
+    records: list[dict[str, Any]],
+) -> None:
+    """Write test options-chain records to a parquet file."""
+    df = pd.DataFrame(records)
+    df["date"] = pd.to_datetime(df["date"])
+    df["expiry"] = pd.to_datetime(df["expiry"])
+    table = pa.Table.from_pandas(df, schema=OPTIONS_CHAIN_SCHEMA)
     path.parent.mkdir(parents=True, exist_ok=True)
     pq.write_table(table, path)
 
@@ -67,6 +96,44 @@ def _sample_records(
     return records
 
 
+def _sample_option_records(
+    *,
+    underlying: str = "NIFTY",
+    expiry: date,
+    option_type: str = "CE",
+    start: date = date(2025, 1, 1),
+    n_days: int = 3,
+    strike: float = 23000.0,
+    lot_size: int = 25,
+) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    strike_text = f"{strike:.4f}".rstrip("0").rstrip(".")
+    for i in range(n_days):
+        trading_date = date(start.year, start.month, start.day + i)
+        price = 100.0 + i * 5
+        contract_key = f"NFO:{underlying}:{expiry.isoformat()}:{strike_text}:{option_type}"
+        records.append(
+            {
+                "symbol": underlying,
+                "underlying": underlying,
+                "date": trading_date,
+                "expiry": expiry,
+                "strike": strike,
+                "option_type": option_type,
+                "exchange": "NFO",
+                "lot_size": lot_size,
+                "contract_key": contract_key,
+                "open": price,
+                "high": price + 3,
+                "low": price - 2,
+                "close": price + 1,
+                "volume": 10_000 + i * 100,
+                "open_interest": 50_000 + i * 250,
+            }
+        )
+    return records
+
+
 @pytest.fixture()
 def data_dir(tmp_path: Path) -> Path:
     """Create a temporary clean data directory with sample data."""
@@ -75,9 +142,7 @@ def data_dir(tmp_path: Path) -> Path:
     ohlcv_dir.mkdir(parents=True)
 
     # Create sample data for 2025
-    records = _sample_records("RELIANCE", 2025, 5) + _sample_records(
-        "INFY", 2025, 5, 1500.0
-    )
+    records = _sample_records("RELIANCE", 2025, 5) + _sample_records("INFY", 2025, 5, 1500.0)
     _make_ohlcv_parquet(ohlcv_dir / "2025.parquet", records)
 
     return clean_dir
@@ -138,16 +203,12 @@ def _make_bhavcopy_csv(
 
 class TestDataStoreGetOHLCV:
     def test_returns_dataframe(self, store: DataStore) -> None:
-        df = store.get_ohlcv(
-            ["RELIANCE"], date(2025, 1, 1), date(2025, 1, 5)
-        )
+        df = store.get_ohlcv(["RELIANCE"], date(2025, 1, 1), date(2025, 1, 5))
         assert isinstance(df, pd.DataFrame)
         assert len(df) == 5
 
     def test_columns_present(self, store: DataStore) -> None:
-        df = store.get_ohlcv(
-            ["RELIANCE"], date(2025, 1, 1), date(2025, 1, 5)
-        )
+        df = store.get_ohlcv(["RELIANCE"], date(2025, 1, 1), date(2025, 1, 5))
         expected = {
             "symbol",
             "date",
@@ -161,21 +222,15 @@ class TestDataStoreGetOHLCV:
         assert expected == set(df.columns)
 
     def test_multiple_symbols(self, store: DataStore) -> None:
-        df = store.get_ohlcv(
-            ["RELIANCE", "INFY"], date(2025, 1, 1), date(2025, 1, 5)
-        )
+        df = store.get_ohlcv(["RELIANCE", "INFY"], date(2025, 1, 1), date(2025, 1, 5))
         assert set(df["symbol"].unique()) == {"RELIANCE", "INFY"}
         assert len(df) == 10
 
     def test_date_filtering(self, store: DataStore) -> None:
-        df = store.get_ohlcv(
-            ["RELIANCE"], date(2025, 1, 2), date(2025, 1, 3)
-        )
+        df = store.get_ohlcv(["RELIANCE"], date(2025, 1, 2), date(2025, 1, 3))
         assert len(df) == 2
 
-    def test_no_adjusted_close_when_disabled(
-        self, store: DataStore
-    ) -> None:
+    def test_no_adjusted_close_when_disabled(self, store: DataStore) -> None:
         df = store.get_ohlcv(
             ["RELIANCE"],
             date(2025, 1, 1),
@@ -272,23 +327,15 @@ class TestDataStoreGetOHLCV:
     def test_raises_when_no_data(self, tmp_path: Path) -> None:
         empty_store = DataStore(tmp_path / "empty")
         with pytest.raises(DataNotFoundError):
-            empty_store.get_ohlcv(
-                ["FAKE"], date(2025, 1, 1), date(2025, 1, 5)
-            )
+            empty_store.get_ohlcv(["FAKE"], date(2025, 1, 1), date(2025, 1, 5))
         empty_store.close()
 
-    def test_raises_when_symbol_not_found(
-        self, store: DataStore
-    ) -> None:
+    def test_raises_when_symbol_not_found(self, store: DataStore) -> None:
         with pytest.raises(DataNotFoundError):
-            store.get_ohlcv(
-                ["NONEXISTENT"], date(2025, 1, 1), date(2025, 1, 5)
-            )
+            store.get_ohlcv(["NONEXISTENT"], date(2025, 1, 1), date(2025, 1, 5))
 
     def test_sorted_by_symbol_date(self, store: DataStore) -> None:
-        df = store.get_ohlcv(
-            ["RELIANCE", "INFY"], date(2025, 1, 1), date(2025, 1, 5)
-        )
+        df = store.get_ohlcv(["RELIANCE", "INFY"], date(2025, 1, 1), date(2025, 1, 5))
         # Should be sorted by symbol first, then date
         symbols = df["symbol"].tolist()
         assert symbols == sorted(symbols)
@@ -312,9 +359,227 @@ class TestDataStoreAvailableSymbols:
 class TestDataStoreFutures:
     def test_raises_when_no_data(self, store: DataStore) -> None:
         with pytest.raises(DataNotFoundError):
-            store.get_futures_chain(
-                "NIFTY", date(2025, 1, 1), date(2025, 1, 31)
+            store.get_futures_chain("NIFTY", date(2025, 1, 1), date(2025, 1, 31))
+
+
+class TestDataStoreOptions:
+    def test_reads_chain_across_expiries(self, tmp_path: Path) -> None:
+        clean_dir = tmp_path / "clean"
+        options_dir = clean_dir / "options" / "nifty" / "2025"
+        _make_options_parquet(
+            options_dir / "2025-01-30.parquet",
+            _sample_option_records(
+                expiry=date(2025, 1, 30),
+                start=date(2025, 1, 1),
+                n_days=2,
+                strike=23000.0,
+            ),
+        )
+        _make_options_parquet(
+            options_dir / "2025-02-27.parquet",
+            _sample_option_records(
+                expiry=date(2025, 2, 27),
+                start=date(2025, 1, 1),
+                n_days=2,
+                strike=23200.0,
+                option_type="PE",
+            ),
+        )
+
+        store = DataStore(clean_dir)
+        result = store.get_options_chain(
+            "NIFTY",
+            date(2025, 1, 1),
+            date(2025, 1, 2),
+        )
+        store.close()
+
+        assert len(result) == 4
+        assert set(result["expiry"]) == {date(2025, 1, 30), date(2025, 2, 27)}
+        assert set(result["option_type"]) == {"CE", "PE"}
+
+    def test_filters_by_expiry_and_option_type(self, tmp_path: Path) -> None:
+        clean_dir = tmp_path / "clean"
+        options_dir = clean_dir / "options" / "nifty" / "2025"
+        _make_options_parquet(
+            options_dir / "2025-02-27.parquet",
+            _sample_option_records(
+                expiry=date(2025, 2, 27),
+                option_type="CE",
+                strike=23000.0,
             )
+            + _sample_option_records(
+                expiry=date(2025, 2, 27),
+                option_type="PE",
+                strike=23000.0,
+            ),
+        )
+
+        store = DataStore(clean_dir)
+        result = store.get_options_chain(
+            "NIFTY",
+            date(2025, 1, 1),
+            date(2025, 1, 3),
+            expiry=date(2025, 2, 27),
+            option_type="PE",
+        )
+        expiries = store.list_options_expiries(
+            "NIFTY",
+            date(2025, 1, 1),
+            date(2025, 1, 3),
+        )
+        store.close()
+
+        assert set(result["option_type"]) == {"PE"}
+        assert expiries == [date(2025, 2, 27)]
+
+    def test_duplicate_contract_rows_raise(self, tmp_path: Path) -> None:
+        clean_dir = tmp_path / "clean"
+        options_dir = clean_dir / "options" / "nifty" / "2025"
+        duplicate_rows = _sample_option_records(
+            expiry=date(2025, 2, 27),
+            option_type="CE",
+            strike=23000.0,
+            n_days=1,
+        )
+        _make_options_parquet(
+            options_dir / "2025-02-27.parquet",
+            duplicate_rows + duplicate_rows,
+        )
+
+        store = DataStore(clean_dir)
+        with pytest.raises(DataError, match="duplicate contract/date rows"):
+            store.get_options_chain(
+                "NIFTY",
+                date(2025, 1, 1),
+                date(2025, 1, 1),
+            )
+        store.close()
+
+    def test_chain_runs_single_leg_option_backtest(self, tmp_path: Path) -> None:
+        clean_dir = tmp_path / "clean"
+        options_dir = clean_dir / "options" / "nifty" / "2025"
+        expiry = date(2025, 2, 27)
+        target = OptionContract(
+            underlying="NIFTY",
+            expiry=expiry,
+            strike=23000.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+        other = OptionContract(
+            underlying="NIFTY",
+            expiry=expiry,
+            strike=23200.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+        _make_options_parquet(
+            options_dir / f"{expiry.isoformat()}.parquet",
+            _sample_option_records(
+                expiry=expiry,
+                start=date(2025, 1, 6),
+                n_days=4,
+                strike=target.strike,
+                lot_size=target.lot_size,
+            )
+            + _sample_option_records(
+                expiry=expiry,
+                start=date(2025, 1, 6),
+                n_days=4,
+                strike=other.strike,
+                lot_size=other.lot_size,
+            ),
+        )
+
+        store = DataStore(clean_dir)
+        expiries = store.list_options_expiries(
+            "NIFTY",
+            date(2025, 1, 6),
+            date(2025, 1, 9),
+        )
+        chain = store.get_options_chain(
+            "NIFTY",
+            date(2025, 1, 6),
+            date(2025, 1, 9),
+            expiry=expiries[0],
+            option_type="CE",
+        )
+        store.close()
+
+        class FakeZeroCostEngine:
+            def compute_costs(self, trade: Trade) -> CostBreakdown:
+                return CostBreakdown(
+                    brokerage=0.0,
+                    stt=0.0,
+                    exchange_txn_fee=0.0,
+                    gst=0.0,
+                    stamp_duty=0.0,
+                    sebi_fee=0.0,
+                )
+
+            def compute_round_trip(
+                self,
+                symbol: str,
+                quantity: int,
+                buy_price: float,
+                sell_price: float,
+                instrument_type: InstrumentType,
+            ) -> CostBreakdown:
+                return self.compute_costs(
+                    Trade(
+                        symbol=symbol,
+                        side=Side.BUY,
+                        quantity=quantity,
+                        price=buy_price,
+                        instrument_type=instrument_type,
+                    )
+                )
+
+        class SingleLegStrategy:
+            def __init__(self) -> None:
+                self._day = 0
+
+            @property
+            def strategy_id(self) -> str:
+                return "single_leg_datastore"
+
+            def on_data(
+                self,
+                current_date: date,
+                data: pd.DataFrame,
+                portfolio: PortfolioState,
+            ) -> list[Order]:
+                self._day += 1
+                if self._day == 1:
+                    return [Order("NIFTY", Side.BUY, 25, option_contract=target)]
+                if self._day == 3:
+                    return [Order("NIFTY", Side.SELL, 25, option_contract=target)]
+                return []
+
+        result = BacktestEngine(
+            BacktestConfig(
+                start_date=date(2025, 1, 6),
+                end_date=date(2025, 1, 9),
+                initial_capital=100_000.0,
+                slippage_bps=0.0,
+            ),
+            FakeZeroCostEngine(),
+        ).run(SingleLegStrategy(), chain)
+
+        assert expiries == [expiry]
+        assert set(chain["strike"]) == {target.strike, other.strike}
+        assert set(chain["option_type"]) == {"CE"}
+        assert [trade.trade_date for trade in result.trades] == [
+            date(2025, 1, 7),
+            date(2025, 1, 9),
+        ]
+        assert [trade.option_contract for trade in result.trades] == [target, target]
+        assert [equity for _, equity in result.equity_curve] == pytest.approx(
+            [100_000.0, 100_025.0, 100_150.0, 100_250.0]
+        )
 
 
 class TestDataStoreVix:
@@ -401,9 +666,7 @@ class TestIngesterBhavcopy:
         ingester = DataIngester(tmp_path, downloader=downloader)
         ingester.ingest_bhavcopy(target)
 
-        parquet_path = (
-            tmp_path / "clean" / "ohlcv" / "equity" / "2025.parquet"
-        )
+        parquet_path = tmp_path / "clean" / "ohlcv" / "equity" / "2025.parquet"
         assert parquet_path.exists()
 
         df = pd.read_parquet(parquet_path)
@@ -501,9 +764,7 @@ class TestIngesterBhavcopy:
         result = ingester.ingest_bhavcopy(target)
         assert not result.success
 
-    def test_download_failure_returns_error(
-        self, tmp_path: Path
-    ) -> None:
+    def test_download_failure_returns_error(self, tmp_path: Path) -> None:
         target = date(2025, 3, 3)
         downloader = FakeDownloader()  # No data registered
         ingester = DataIngester(tmp_path, downloader=downloader)
@@ -541,9 +802,7 @@ class TestIngesterDateRange:
         downloader = FakeDownloader(csv_data)
         ingester = DataIngester(tmp_path, downloader=downloader)
 
-        results = ingester.ingest_date_range(
-            date(2025, 3, 3), date(2025, 3, 5)
-        )
+        results = ingester.ingest_date_range(date(2025, 3, 3), date(2025, 3, 5))
         successes = [r for r in results if r.success]
         assert len(successes) == 3
 
@@ -576,9 +835,7 @@ class TestIngesterDedup:
         ingester.ingest_bhavcopy(target)
         ingester.ingest_bhavcopy(target)
 
-        parquet_path = (
-            tmp_path / "clean" / "ohlcv" / "equity" / "2025.parquet"
-        )
+        parquet_path = tmp_path / "clean" / "ohlcv" / "equity" / "2025.parquet"
         df = pd.read_parquet(parquet_path)
         assert len(df) == 1  # No duplicates
 
@@ -613,9 +870,7 @@ class TestQualityChecks:
         assert not report.passed
         assert report.checks_failed > 0
 
-    def test_qc_detects_high_less_than_low(
-        self, tmp_path: Path
-    ) -> None:
+    def test_qc_detects_high_less_than_low(self, tmp_path: Path) -> None:
         ohlcv_dir = tmp_path / "clean" / "ohlcv" / "equity"
         ohlcv_dir.mkdir(parents=True)
         records = _sample_records("BAD", 2025, 3)
@@ -658,9 +913,7 @@ class TestQualityChecks:
         ingester = DataIngester(tmp_path)
         report = ingester.run_qc()
         assert not report.passed
-        assert any(
-            "no parquet" in e.lower() for e in report.errors
-        )
+        assert any("no parquet" in e.lower() for e in report.errors)
 
 
 # ── BhavcopyDownloader Tests ────────────────────────────────────────────────

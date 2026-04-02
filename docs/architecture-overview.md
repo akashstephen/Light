@@ -1,6 +1,6 @@
 # Architecture Overview
 
-Light is a quantitative research and deployment platform for Indian equity markets (NSE/BSE), targeting the ICICI Breeze API for live execution.
+Light is a quantitative research and deployment platform for Indian equity and index-options markets (NSE/BSE/NFO), targeting the ICICI Breeze API for live execution and VM-side market-data collection.
 
 ## Design Principles
 
@@ -9,6 +9,16 @@ Light is a quantitative research and deployment platform for Indian equity marke
 3. **Accounting Identity** — `cash + Σ(position × price) = equity` is asserted every bar in backtest and every reconciliation cycle in live.
 4. **Protocol-Based Boundaries** — All module interactions happen through `typing.Protocol` interfaces defined in `light.core.protocols`. Modules depend on protocols, not implementations.
 5. **Zero-Ops Data Stack** — Parquet files + in-process DuckDB. No database servers to manage.
+
+## Deployment Model
+
+- **Local research machine** keeps the canonical git clone and remains the source
+  of truth for commits, reviews, and backtests.
+- **GCP collector VM** hosts a copied `~/Light` checkout with Breeze credentials
+  and the whitelisted static IP; it does not need GitHub auth.
+- **Data moves VM → local** through the repository sync wrappers so local
+  research uses the same canonical Parquet and instrument-master files that the
+  VM generated.
 
 ## System Layers
 
@@ -160,14 +170,14 @@ Light/
 │   ├── portfolio/     # Multi-strategy, exposure, vol targeting, health
 │   ├── safety/        # Kill switch, circuit breaker
 │   ├── alerts/        # Telegram client + dispatcher
-│   ├── intraday/      # Intraday pipeline, session management
+│   ├── intraday/      # Intraday pipeline, session management, weekly options
 │   ├── options/       # Greeks engine, IV surface constructor
 │   ├── simulation/    # Market digital twin
 │   ├── dashboard/     # Dash/Plotly UI (6 pages)
 │   ├── observability/ # Metrics, logging, health checks
 │   └── strategies/    # User strategy implementations
 ├── tests/
-│   ├── unit/          # 840+ unit tests across 37 test files
+│   ├── unit/          # 1000+ unit tests across 40+ test files
 │   └── acceptance/    # Gate 2 & Gate 3 invariant tests
 ├── config/            # TOML configuration files
 ├── specs/             # 33 module specifications

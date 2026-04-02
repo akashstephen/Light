@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 from light.core.types import (
     BrokerOrder,
     CostBreakdown,
+    Exchange,
     InstrumentType,
     Order,
     OrderStatus,
@@ -27,6 +28,8 @@ from light.observability.audit import (
     AuditEventType,
     DurableAuditLog,
     deserialize_broker_order,
+    deserialize_option_contract,
+    serialize_option_contract,
     serialize_order,
 )
 
@@ -217,14 +220,37 @@ class ExecutionEngine:
                     recovered_order_snapshots[order.order_id] = order
                 continue
             if event.event_type is AuditEventType.FILL_APPLIED:
-                self._position_tracker.apply_fill(
-                    symbol=str(event.payload["symbol"]),
-                    side=Side[str(event.payload["side"])],
-                    quantity=int(event.payload["quantity"]),
-                    price=float(event.payload["price"]),
-                    strategy_id=str(event.payload.get("strategy_id", "")),
-                    cost=float(event.payload.get("cost", 0.0)),
+                option_contract = deserialize_option_contract(
+                    event.payload.get("option_contract")
                 )
+                symbol = str(event.payload["symbol"])
+                side = Side[str(event.payload["side"])]
+                quantity = int(event.payload["quantity"])
+                price = float(event.payload["price"])
+                strategy_id = str(event.payload.get("strategy_id", ""))
+                fill_cost = float(event.payload.get("cost", 0.0))
+                position_group_id = str(event.payload.get("position_group_id", ""))
+                if option_contract is not None:
+                    self._position_tracker.apply_fill(
+                        symbol=symbol,
+                        side=side,
+                        quantity=quantity,
+                        price=price,
+                        strategy_id=strategy_id,
+                        cost=fill_cost,
+                        option_contract=option_contract,
+                        position_group_id=position_group_id,
+                    )
+                else:
+                    self._position_tracker.apply_fill(
+                        symbol=symbol,
+                        side=side,
+                        quantity=quantity,
+                        price=price,
+                        strategy_id=strategy_id,
+                        cost=fill_cost,
+                        position_group_id=position_group_id,
+                    )
                 recovered_fills += 1
 
         self._order_manager.load_orders(list(recovered_order_snapshots.values()))
@@ -315,11 +341,42 @@ class ExecutionEngine:
         # 2. Build BrokerOrder and track in OrderManager
         broker_order = BrokerOrder(
             symbol=signal.symbol,
+            exchange=(
+                signal.option_contract.exchange
+                if signal.option_contract is not None
+                else Exchange.NSE
+            ),
             side=signal.side,
             order_type=signal.order_type,
+            product_type=(
+                ProductType.NRML
+                if signal.option_contract is not None
+                else ProductType.CNC
+            ),
             quantity=signal.quantity,
             limit_price=signal.limit_price,
             strategy_id=signal.strategy_id,
+            position_group_id=signal.position_group_id,
+            expiry=(
+                signal.option_contract.expiry
+                if signal.option_contract is not None
+                else None
+            ),
+            strike=(
+                signal.option_contract.strike
+                if signal.option_contract is not None
+                else None
+            ),
+            option_type=(
+                signal.option_contract.option_type
+                if signal.option_contract is not None
+                else None
+            ),
+            lot_size=(
+                signal.option_contract.lot_size
+                if signal.option_contract is not None
+                else 1
+            ),
         )
         broker_order = self._order_manager.submit_order(broker_order)
 
@@ -408,14 +465,34 @@ class ExecutionEngine:
         ):
             if filled_order.status == OrderStatus.FILLED:
                 self._orders_filled += 1
-            self._position_tracker.apply_fill(
-                symbol=filled_order.symbol,
-                side=filled_order.side,
-                quantity=filled_order.filled_quantity,
-                price=filled_order.avg_fill_price,
-                strategy_id=signal.strategy_id,
-                cost=0.0 if cost is None else cost.total,
-            )
+            option_contract = filled_order.option_contract or signal.option_contract
+            symbol = filled_order.symbol
+            side = filled_order.side
+            quantity = filled_order.filled_quantity
+            price = filled_order.avg_fill_price
+            strategy_id = signal.strategy_id
+            fill_cost = 0.0 if cost is None else cost.total
+            if option_contract is not None:
+                self._position_tracker.apply_fill(
+                    symbol=symbol,
+                    side=side,
+                    quantity=quantity,
+                    price=price,
+                    strategy_id=strategy_id,
+                    cost=fill_cost,
+                    option_contract=option_contract,
+                    position_group_id=signal.position_group_id,
+                )
+            else:
+                self._position_tracker.apply_fill(
+                    symbol=symbol,
+                    side=side,
+                    quantity=quantity,
+                    price=price,
+                    strategy_id=strategy_id,
+                    cost=fill_cost,
+                    position_group_id=signal.position_group_id,
+                )
             self._record_audit_event(
                 AuditDomain.EXECUTION,
                 AuditEventType.FILL_APPLIED,
@@ -427,6 +504,8 @@ class ExecutionEngine:
                     "price": filled_order.avg_fill_price,
                     "strategy_id": signal.strategy_id,
                     "cost": 0.0 if cost is None else cost.total,
+                    "position_group_id": signal.position_group_id,
+                    "option_contract": serialize_option_contract(option_contract),
                 },
             )
             if self._alert_dispatcher is not None:
@@ -495,6 +574,7 @@ class ExecutionEngine:
             price=filled_order.avg_fill_price,
             instrument_type=self._infer_instrument_type(filled_order),
             exchange=filled_order.exchange,
+            option_contract=filled_order.option_contract,
         )
         return self._cost_engine.compute_costs(trade)
 
@@ -506,7 +586,14 @@ class ExecutionEngine:
             return signal
 
         try:
-            quote = self._broker.get_quote(signal.symbol, "NSE")
+            if signal.option_contract is not None:
+                quote = self._broker.get_quote(
+                    signal.symbol,
+                    signal.option_contract.exchange.value,
+                    signal.option_contract,
+                )
+            else:
+                quote = self._broker.get_quote(signal.symbol, Exchange.NSE.value)
         except Exception:
             return signal
 

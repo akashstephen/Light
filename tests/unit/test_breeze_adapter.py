@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Any
 
 import pytest
@@ -10,6 +11,8 @@ from light.core.errors import BrokerConnectionError, OrderRejectedError
 from light.core.types import (
     BrokerOrder,
     Exchange,
+    OptionContract,
+    OptionType,
     OrderStatus,
     OrderType,
     ProductType,
@@ -29,6 +32,7 @@ class FakeBreezeClient:
         self.api_key = api_key
         self.session_generated = False
         self.should_fail = False
+        self.last_quotes_kwargs: dict[str, Any] | None = None
 
     def generate_session(self, api_secret: str, session_token: str) -> None:
         if self.should_fail:
@@ -67,7 +71,8 @@ class FakeBreezeClient:
             }
         }
 
-    def get_quotes(self, stock_code: str, exchange_code: str) -> dict[str, Any]:
+    def get_quotes(self, **kwargs: Any) -> dict[str, Any]:
+        self.last_quotes_kwargs = kwargs
         return {"last": 2500.0, "bid": 2499.0, "ask": 2501.0}
 
 
@@ -83,7 +88,7 @@ def fake_client() -> FakeBreezeClient:
 def adapter(fake_client: FakeBreezeClient, tmp_path: Any) -> BreezeAdapter:
     audit = AuditLogger(log_dir=tmp_path / "audit")
     a = BreezeAdapter(breeze_client=fake_client, audit_logger=audit)
-    a.connect({"api_key": "key", "session_token": "tok"})
+    a.connect({"api_key": "key", "api_secret": "secret", "session_token": "tok"})
     return a
 
 
@@ -107,7 +112,7 @@ class TestBreezeAdapterConnect:
     def test_connect_success(self, fake_client: FakeBreezeClient, tmp_path: Any) -> None:
         audit = AuditLogger(log_dir=tmp_path / "audit")
         adapter = BreezeAdapter(breeze_client=fake_client, audit_logger=audit)
-        result = adapter.connect({"api_key": "key", "session_token": "tok"})
+        result = adapter.connect({"api_key": "key", "api_secret": "secret", "session_token": "tok"})
         assert result is True
         assert adapter.is_connected
 
@@ -116,7 +121,7 @@ class TestBreezeAdapterConnect:
         audit = AuditLogger(log_dir=tmp_path / "audit")
         adapter = BreezeAdapter(breeze_client=fake_client, audit_logger=audit)
         with pytest.raises(BrokerConnectionError, match="Connection failed"):
-            adapter.connect({"api_key": "key", "session_token": "tok"})
+            adapter.connect({"api_key": "key", "api_secret": "secret", "session_token": "tok"})
 
     def test_not_connected_raises(self, fake_client: FakeBreezeClient, tmp_path: Any) -> None:
         audit = AuditLogger(log_dir=tmp_path / "audit")
@@ -189,6 +194,52 @@ class TestBreezeAdapterParams:
         assert params["quantity"] == "50"
         assert params["price"] == "1500.0"
         assert params["stoploss"] == "1480.0"
+
+    def test_option_order_to_breeze_params(self) -> None:
+        order = BrokerOrder(
+            symbol="NIFTY",
+            exchange=Exchange.NFO,
+            side=Side.BUY,
+            order_type=OrderType.LIMIT,
+            product_type=ProductType.NRML,
+            quantity=50,
+            limit_price=125.0,
+            expiry=date(2025, 2, 27),
+            strike=23000.0,
+            option_type=OptionType.CE,
+            lot_size=25,
+        )
+        params = BreezeAdapter._order_to_breeze_params(order)
+        assert params["exchange_code"] == "NFO"
+        assert params["product"] == "options"
+        assert params["expiry_date"] == "2025-02-27T07:00:00.000Z"
+        assert params["right"] == "call"
+        assert params["strike_price"] == "23000.0"
+
+    def test_option_quote_request_includes_contract_fields(
+        self,
+        adapter: BreezeAdapter,
+        fake_client: FakeBreezeClient,
+    ) -> None:
+        contract = OptionContract(
+            underlying="NIFTY",
+            expiry=date(2025, 2, 27),
+            strike=23000.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+
+        adapter.get_quote("NIFTY", "NFO", contract)
+
+        assert fake_client.last_quotes_kwargs == {
+            "stock_code": "NIFTY",
+            "exchange_code": "NFO",
+            "expiry_date": "2025-02-27T06:00:00.000Z",
+            "product_type": "options",
+            "right": "call",
+            "strike_price": "23000.0",
+        }
 
 
 # ── RateLimiter Tests ───────────────────────────────────────────────────────
@@ -345,6 +396,78 @@ class TestPaperBroker:
         assert len(positions) == 1
         assert positions[0].symbol == "INFY"
         assert positions[0].quantity == 20
+
+    def test_option_positions_are_distinct_by_contract(self) -> None:
+        broker = PaperBroker()
+        broker.connect({})
+        call = OptionContract(
+            underlying="NIFTY",
+            expiry=date(2025, 2, 27),
+            strike=23000.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+        put = OptionContract(
+            underlying="NIFTY",
+            expiry=date(2025, 2, 27),
+            strike=23000.0,
+            option_type=OptionType.PE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+        broker.set_quote(
+            "NIFTY",
+            Exchange.NFO,
+            option_contract=call,
+            last=100.0,
+            bid=99.0,
+            ask=101.0,
+        )
+        broker.set_quote(
+            "NIFTY",
+            Exchange.NFO,
+            option_contract=put,
+            last=90.0,
+            bid=89.0,
+            ask=91.0,
+        )
+
+        broker.place_order(
+            BrokerOrder(
+                symbol="NIFTY",
+                exchange=Exchange.NFO,
+                side=Side.BUY,
+                order_type=OrderType.MARKET,
+                product_type=ProductType.NRML,
+                quantity=25,
+                expiry=call.expiry,
+                strike=call.strike,
+                option_type=call.option_type,
+                lot_size=call.lot_size,
+            )
+        )
+        broker.place_order(
+            BrokerOrder(
+                symbol="NIFTY",
+                exchange=Exchange.NFO,
+                side=Side.BUY,
+                order_type=OrderType.MARKET,
+                product_type=ProductType.NRML,
+                quantity=25,
+                expiry=put.expiry,
+                strike=put.strike,
+                option_type=put.option_type,
+                lot_size=put.lot_size,
+            )
+        )
+
+        positions = broker.get_positions()
+        assert len(positions) == 2
+        assert {position.instrument_key for position in positions} == {
+            call.contract_key,
+            put.contract_key,
+        }
 
     def test_cancel_order(self) -> None:
         broker = PaperBroker()

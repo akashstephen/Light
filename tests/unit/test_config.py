@@ -34,6 +34,7 @@ class TestLoadConfig:
         assert config.costs_equity_delivery.stt_sell_pct == 0.1
         assert config.costs_futures.stt_sell_pct == 0.02
         assert config.costs_options.stt_sell_pct == 0.1
+        assert config.costs_options.stt_exercise_pct == 0.125
 
     def test_risk_limits_loaded(self) -> None:
         config = load_config("config/default.toml")
@@ -81,3 +82,4 @@ class TestCostRates:
         config = LightConfig()
         assert config.costs_options.stt_buy_pct == 0.0
         assert config.costs_options.stt_sell_pct > 0
+        assert config.costs_options.stt_exercise_pct > 0

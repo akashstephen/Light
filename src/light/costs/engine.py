@@ -50,6 +50,21 @@ class CostEngine:
 
         turnover = trade.quantity * trade.price
 
+        if trade.is_exercise:
+            if trade.instrument_type is not InstrumentType.OPTIONS:
+                raise UnsupportedInstrumentError(
+                    "Exercise settlement costs are only supported for options trades"
+                )
+            stt = turnover * (rates.stt_exercise_pct / 100.0)
+            return CostBreakdown(
+                brokerage=0.0,
+                stt=round(stt * self._cost_multiplier, 2),
+                exchange_txn_fee=0.0,
+                gst=0.0,
+                stamp_duty=0.0,
+                sebi_fee=0.0,
+            )
+
         # Brokerage
         brokerage = turnover * (rates.brokerage_pct / 100.0)
 

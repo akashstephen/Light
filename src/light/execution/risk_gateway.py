@@ -138,7 +138,10 @@ class RiskGateway:
     # ── Individual checks ────────────────────────────────────────────────
 
     def _check_blocked_symbol(self, order: Order, reasons: list[str]) -> None:
-        if order.symbol in self._blocked_symbols:
+        if (
+            order.symbol in self._blocked_symbols
+            or order.instrument_key in self._blocked_symbols
+        ):
             reasons.append(f"Symbol {order.symbol} is on the block list")
 
     def _check_order_value(
@@ -162,7 +165,7 @@ class RiskGateway:
 
         existing_value = 0.0
         for pos in portfolio.positions:
-            if pos.symbol == order.symbol:
+            if pos.instrument_key == order.instrument_key:
                 existing_value = pos.market_value
                 break
 
@@ -203,8 +206,10 @@ class RiskGateway:
         if order.side.value != "BUY":
             return
 
-        existing_symbols = {p.symbol for p in portfolio.positions if p.quantity > 0}
-        if order.symbol in existing_symbols:
+        existing_symbols = {
+            p.instrument_key for p in portfolio.positions if p.quantity > 0
+        }
+        if order.instrument_key in existing_symbols:
             return
 
         if len(existing_symbols) >= self._limits.max_open_positions:
@@ -238,7 +243,7 @@ def _estimate_order_value(order: Order, portfolio: PortfolioState) -> float:
         return order.quantity * order.limit_price
 
     for pos in portfolio.positions:
-        if pos.symbol == order.symbol:
+        if pos.instrument_key == order.instrument_key:
             return order.quantity * pos.current_price
 
     return 0.0

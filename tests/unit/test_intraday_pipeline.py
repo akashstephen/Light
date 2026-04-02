@@ -10,14 +10,18 @@ import datetime as dt
 
 import pytest
 
-from light.core.constants import IST
+from light.core.constants import IST, get_nifty_weekly_expiry
+from light.core.types import Exchange, OptionContract, OptionType
 from light.intraday.pipeline import (
     GapInfo,
     IntradayBar,
     IntradayQCReport,
+    IntradaySessionWindow,
     IntradayStore,
     Timeframe,
     generate_sample_bars,
+    generate_sample_option_bars,
+    get_intraday_session_window,
 )
 
 # ---------------------------------------------------------------------------
@@ -66,6 +70,54 @@ def _make_session_bars(
                       l=base_price + i - 0.5, c=base_price + i + 0.5, vol=1000 * (i + 1), tf=tf)
         )
     return bars
+
+
+def _make_option_contract(
+    trade_date: dt.date = _TRADE_DATE,
+    strike: float = 24000.0,
+    option_type: OptionType = OptionType.CE,
+    *,
+    expiry: dt.date | None = None,
+) -> OptionContract:
+    return OptionContract(
+        underlying="NIFTY",
+        expiry=get_nifty_weekly_expiry(trade_date) if expiry is None else expiry,
+        strike=strike,
+        option_type=option_type,
+        exchange=Exchange.NFO,
+        lot_size=75,
+    )
+
+
+def _make_option_bar(
+    contract: OptionContract | None = None,
+    ts: dt.datetime | None = None,
+    o: float = 120.0,
+    h: float = 121.0,
+    l: float = 119.0,  # noqa: E741
+    c: float = 120.5,
+    vol: int = 5000,
+    tf: Timeframe = Timeframe.MIN_1,
+) -> IntradayBar:
+    option_contract = _make_option_contract() if contract is None else contract
+    if ts is None:
+        ts = _SESSION_START
+    return IntradayBar(
+        symbol=option_contract.underlying,
+        timestamp=ts,
+        open=o,
+        high=h,
+        low=l,
+        close=c,
+        volume=vol,
+        timeframe=tf,
+        underlying=option_contract.underlying,
+        expiry=option_contract.expiry,
+        strike=option_contract.strike,
+        option_type=option_contract.option_type,
+        exchange=option_contract.exchange,
+        lot_size=option_contract.lot_size,
+    )
 
 
 @pytest.fixture()
@@ -141,6 +193,125 @@ class TestIntradayStoreRead:
 
 
 # ---------------------------------------------------------------------------
+# Options-aware intraday support
+# ---------------------------------------------------------------------------
+
+
+class TestWeeklyOptionSessions:
+    def test_option_bar_preserves_contract_identity(self) -> None:
+        contract = _make_option_contract()
+        bar = _make_option_bar(contract=contract)
+
+        assert bar.option_contract == contract
+        assert bar.contract_key == contract.contract_key
+        assert bar.instrument_key == contract.contract_key
+
+    def test_session_window_uses_squareoff_buffer_for_options(self) -> None:
+        session = get_intraday_session_window(
+            _TRADE_DATE,
+            option_contract=_make_option_contract(),
+        )
+
+        assert isinstance(session, IntradaySessionWindow)
+        assert session.trade_date == _TRADE_DATE
+        assert session.session_start == _SESSION_START
+        assert session.session_end == _SESSION_END
+        assert session.tradable_end.time() == dt.time(15, 20, tzinfo=IST)
+
+    def test_get_option_bars_preserves_multiple_contracts_same_timestamp(
+        self,
+        store: IntradayStore,
+    ) -> None:
+        near = _make_option_contract(strike=24000.0)
+        far = _make_option_contract(strike=24200.0)
+        ts = _SESSION_START
+        bars = [
+            _make_option_bar(contract=near, ts=ts, c=120.0),
+            _make_option_bar(contract=far, ts=ts, c=95.0),
+            _make_option_bar(
+                contract=near,
+                ts=ts + dt.timedelta(minutes=1),
+                o=120.0,
+                h=122.0,
+                l=119.5,
+                c=121.5,
+            ),
+            _make_option_bar(
+                contract=far,
+                ts=ts + dt.timedelta(minutes=1),
+                o=95.0,
+                h=96.5,
+                l=94.5,
+                c=96.0,
+            ),
+        ]
+
+        store.append_bars(bars)
+
+        all_bars = store.get_bars(["NIFTY"], _SESSION_START, _SESSION_END)
+        assert len(all_bars) == 4
+
+        option_bars = store.get_option_bars([near, far], _SESSION_START, _SESSION_END)
+        assert len(option_bars) == 4
+        assert set(option_bars["contract_key"]) == {
+            near.contract_key,
+            far.contract_key,
+        }
+
+    def test_get_option_bars_trims_after_squareoff(
+        self,
+        store: IntradayStore,
+    ) -> None:
+        contract = _make_option_contract()
+        bars = [
+            _make_option_bar(contract=contract, ts=dt.datetime(2025, 1, 6, 15, 19, tzinfo=IST)),
+            _make_option_bar(contract=contract, ts=dt.datetime(2025, 1, 6, 15, 20, tzinfo=IST)),
+            _make_option_bar(contract=contract, ts=dt.datetime(2025, 1, 6, 15, 21, tzinfo=IST)),
+        ]
+        store.append_bars(bars)
+
+        all_bars = store.get_option_bars(
+            [contract],
+            _SESSION_START,
+            _SESSION_END,
+            tradable_only=False,
+        )
+        tradable = store.get_option_bars([contract], _SESSION_START, _SESSION_END)
+
+        assert len(all_bars) == 3
+        assert len(tradable) == 2
+        assert tradable["timestamp"].max().time() == dt.time(15, 20)
+
+    def test_get_nifty_weekly_option_bars_resolves_current_expiry(
+        self,
+        store: IntradayStore,
+    ) -> None:
+        current = _make_option_contract(trade_date=_TRADE_DATE, strike=24000.0)
+        next_week = _make_option_contract(
+            trade_date=_TRADE_DATE,
+            strike=24000.0,
+            expiry=current.expiry + dt.timedelta(days=7),
+        )
+        store.append_bars(
+            [
+                _make_option_bar(contract=current, ts=_SESSION_START, c=120.0),
+                _make_option_bar(contract=next_week, ts=_SESSION_START, c=80.0),
+            ]
+        )
+
+        df = store.get_nifty_weekly_option_bars(
+            _TRADE_DATE,
+            strike=24000.0,
+            option_type=OptionType.CE,
+            tradable_only=False,
+        )
+
+        assert len(df) == 1
+        assert df["contract_key"].iloc[0] == current.contract_key
+        assert df["expiry"].iloc[0] == current.expiry
+
+
+# ---------------------------------------------------------------------------
 # QC Checks
 # ---------------------------------------------------------------------------
 
@@ -187,6 +358,19 @@ class TestIntradayQC:
         assert "1min" in report.dataset
         assert _TRADE_DATE.isoformat() in report.dataset
 
+    def test_qc_warns_for_option_bars_after_squareoff(self, store: IntradayStore) -> None:
+        contract = _make_option_contract()
+        bars = [
+            _make_option_bar(contract=contract, ts=dt.datetime(2025, 1, 6, 15, 19, tzinfo=IST)),
+            _make_option_bar(contract=contract, ts=dt.datetime(2025, 1, 6, 15, 25, tzinfo=IST)),
+        ]
+        store.append_bars(bars)
+
+        report = store.run_qc(["NIFTY"], _TRADE_DATE)
+
+        assert report.passed
+        assert any("options square-off" in warning for warning in report.warnings)
+
 
 # ---------------------------------------------------------------------------
 # Gap Detection
@@ -222,6 +406,22 @@ class TestGapDetection:
         assert len(gaps) >= 1
         gap = gaps[0]
         assert gap.gap_minutes > 1.5  # > 1.5 * interval
+
+    def test_gap_detection_distinguishes_option_contracts(
+        self,
+        store: IntradayStore,
+    ) -> None:
+        near = _make_option_contract(strike=24000.0)
+        far = _make_option_contract(strike=24200.0)
+        near_bars = generate_sample_option_bars(near, _TRADE_DATE, seed=10)[:6]
+        far_bars = generate_sample_option_bars(far, _TRADE_DATE, seed=11)[:6]
+        near_with_gap = [bar for i, bar in enumerate(near_bars) if i not in (2, 3)]
+        store.append_bars(near_with_gap + far_bars)
+
+        gaps = store.detect_gaps(["NIFTY"], _TRADE_DATE)
+
+        assert len(gaps) == 1
+        assert gaps[0].instrument_key == near.contract_key
 
     def test_no_gaps_for_empty_data(self, store: IntradayStore) -> None:
         gaps = store.detect_gaps(["NOBODY"], _TRADE_DATE)
@@ -276,6 +476,20 @@ class TestBarAggregation:
         result = IntradayStore.resample_1min_to_5min(bars_a + bars_b)
         symbols = {b.symbol for b in result}
         assert symbols == {"A", "B"}
+
+    def test_resample_keeps_option_contracts_separate(self) -> None:
+        near = _make_option_contract(strike=24000.0)
+        far = _make_option_contract(strike=24200.0)
+        near_bars = generate_sample_option_bars(near, _TRADE_DATE, seed=10)[:5]
+        far_bars = generate_sample_option_bars(far, _TRADE_DATE, seed=11)[:5]
+
+        result = IntradayStore.resample_1min_to_5min(near_bars + far_bars)
+
+        assert len(result) == 2
+        assert {bar.contract_key for bar in result} == {
+            near.contract_key,
+            far.contract_key,
+        }
 
 
 # ---------------------------------------------------------------------------
@@ -332,6 +546,13 @@ class TestSampleGenerator:
         bars_a = generate_sample_bars("NIFTY", _TRADE_DATE, seed=1)
         bars_b = generate_sample_bars("NIFTY", _TRADE_DATE, seed=2)
         assert [b.close for b in bars_a] != [b.close for b in bars_b]
+
+    def test_option_generator_preserves_contract_metadata(self) -> None:
+        contract = _make_option_contract()
+        bars = generate_sample_option_bars(contract, _TRADE_DATE)
+
+        assert len(bars) > 0
+        assert all(bar.option_contract == contract for bar in bars)
 
 
 # ---------------------------------------------------------------------------

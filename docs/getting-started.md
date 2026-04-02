@@ -13,8 +13,8 @@
 git clone https://github.com/akashstephen/Light.git
 cd Light
 
-# Install dependencies (including dev tools)
-uv sync --extra dev
+# Install dependencies (including broker, dashboard, alerts, and dev tools)
+uv sync --extra broker --extra alerts --extra dashboard --extra dev
 
 # Verify installation
 uv run python -c "import light; print('Light installed successfully')"
@@ -37,6 +37,16 @@ uv run pytest tests/unit/ -v --tb=short
 # All tests (including acceptance)
 uv run pytest tests/ -v --tb=short
 ```
+
+## Real-Data Workflow
+
+For real Breeze-backed research, Light currently works best with a split setup:
+
+1. **GCP VM** — Breeze-whitelisted collector that runs the repository checkout at
+   `~/Light` and pulls raw plus canonical market data.
+2. **Local iMac** — main git clone, research machine, and backtest environment.
+3. **Sync bridge** — `scripts/sync_gcp_data.sh` copies canonical Parquet data and
+   instrument masters back from the VM before local backtests.
 
 ## Your First Backtest
 
@@ -117,6 +127,23 @@ Light's NSE symbol, `ISINCode` to ISIN, and `CompanyName` to the display name.
 If the file already exists, reruns preserve richer manual metadata such as
 `sector`, `previous_symbols`, and unmatched historical entries.
 
+For index options, bootstrap the listed-contract registry too:
+
+```bash
+uv run python -m light.data.icici_options_master \
+  --master-file config/instruments/options_master.json \
+  --underlying NIFTY
+```
+
+This reads `FONSEScripMaster.txt`, keeps index option rows (`OPTIDX`), uses
+ICICI `ShortName` as Light's canonical underlying, and preserves historical
+contracts already present in the local options master.
+
+A brand-new bootstrap only contains contracts that ICICI lists **today**. If
+you want expired contracts to remain available for backtests, keep
+`config/instruments/options_master.json` under version control and rerun the
+bootstrap so new live contracts are merged in without dropping older entries.
+
 Then bootstrap historical bhavcopies:
 
 ```bash
@@ -129,11 +156,93 @@ uv run python -m light.data.bootstrap_ohlcv \
 The bootstrap command exits non-zero if any trading day fails to ingest or if the
 post-ingestion QC checks fail, so it is safe to wire into automation.
 
+If your real historical data must be pulled from a Breeze-whitelisted VM, use the
+equity-only Breeze bootstrap there instead. It writes the same canonical
+`data/clean/ohlcv/equity/{YYYY}.parquet` files that `DataStore` consumes locally.
+
+```bash
+uv run --extra broker python -m light.data.bootstrap_breeze_ohlcv \
+  --all-symbols \
+  --master-file config/instruments/symbol_master.json \
+  --start 2024-01-01 \
+  --end 2024-12-31 \
+  --data-dir data
+```
+
+Credentials are loaded from `BREEZE_API_KEY`, `BREEZE_API_SECRET`, and
+`BREEZE_SESSION_TOKEN` (preferred) or fallback `BREEZE_API_SESSION`, or
+automatically from `~/.config/light/breeze.env` (preferred) and then
+`/etc/light/breeze.env` when those files exist. `BREEZE_SESSION_TOKEN` should
+be the `Success.session_token` value returned by the Breeze `customerdetails`
+response. `BREEZE_API_SESSION` is the short-lived `API_Session` value from the
+login redirect URL and is supported as a fallback exchange token when you do
+not have the durable session token yet. To add credentials without pasting
+them into chat or committing them to the repo, run:
+
+```bash
+scripts/setup_breeze_credentials.sh
+```
+
+This writes a local `0600`-permission env file that the Breeze job scripts pick
+up automatically. Raw Breeze request/response payloads are archived under
+`data/raw/breeze/ohlcv/equity/<symbol>/` for auditability before the cleaned
+Parquet output is updated.
+
+For listed index options, use the options bootstrap against the contract master:
+
+```bash
+uv run --extra broker python -m light.data.bootstrap_breeze_options \
+  --underlying NIFTY \
+  --master-file config/instruments/options_master.json \
+  --start 2026-04-01 \
+  --end 2026-04-30 \
+  --data-dir data
+```
+
+This archives raw responses under
+`data/raw/breeze/options/<underlying_slug>/<expiry>/<contract>/` and writes
+canonical per-expiry chain files under
+`data/clean/options/{underlying_slug}/{YYYY}/{expiry}.parquet`.
+
+For the first VM smoke run, start smaller so you validate auth, expiry
+resolution, and storage layout before widening the history range:
+
+```bash
+scripts/run_breeze_options_job.sh \
+  --underlying NIFTY \
+  --master-file config/instruments/options_master.json \
+  --expiry <live-expiry> \
+  --limit 2 \
+  --start 2026-04-01 \
+  --end 2026-04-02 \
+  --data-dir data \
+  --skip-qc
+```
+
+After that succeeds, widen the date range and remove `--limit`.
+
+After the VM finishes collecting history, sync the canonical data artifacts back
+to your local research machine before running backtests there:
+
+```bash
+scripts/sync_gcp_data.sh <instance> <zone> ~/Light .
+```
+
+The VM checkout can be a copied source tree rather than a git clone; the sync
+script only needs the repository files and generated data under `~/Light`.
+
+That copies:
+
+- `data/clean/`
+- `data/raw/breeze/`
+- `config/instruments/`
+
 Place Parquet files in the expected directory structure:
 
 ```
 data/clean/ohlcv/equity/2024.parquet
 data/clean/ohlcv/equity/2025.parquet
+data/clean/options/nifty/2025/2025-02-27.parquet
 ```
 
 Each Parquet file should have columns: `symbol`, `date`, `open`, `high`, `low`, `close`, `volume`, `adjusted_close`.
@@ -241,13 +350,13 @@ Light/
 │   ├── research/      # Hypothesis, strategy registry, discovery, genome search
 │   ├── execution/     # Order management, broker adapters, live ops
 │   ├── portfolio/     # Multi-strategy, exposure, vol targeting
-│   ├── intraday/      # Intraday pipeline
+│   ├── intraday/      # Intraday pipeline + Nifty weekly options session helpers
 │   ├── options/       # Greeks engine, IV surface
 │   ├── simulation/    # Market digital twin
 │   ├── dashboard/     # Dash/Plotly dashboard (6 pages)
 │   ├── observability/ # Metrics, logging, health checks
 │   └── ...            # See architecture-overview.md
-├── tests/             # Test suite (859+ tests)
+├── tests/             # Test suite (1085+ tests)
 ├── config/            # TOML configuration
 ├── docs/              # Documentation (you are here)
 └── specs/             # Module specifications (33)

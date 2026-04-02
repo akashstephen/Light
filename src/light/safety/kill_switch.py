@@ -110,6 +110,10 @@ class KillSwitch:
                 product_type=pos.product_type,
                 quantity=abs(pos.quantity),
                 metadata={"reason": "kill_switch", "kill_reason": reason},
+                expiry=pos.expiry,
+                strike=pos.strike,
+                option_type=pos.option_type,
+                lot_size=pos.lot_size,
             )
             try:
                 self.broker.place_order(close_order)

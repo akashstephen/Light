@@ -6,7 +6,15 @@ from datetime import date
 
 import pytest
 
-from light.core.types import Order, PortfolioState, Position, Side
+from light.core.types import (
+    Exchange,
+    OptionContract,
+    OptionType,
+    Order,
+    PortfolioState,
+    Position,
+    Side,
+)
 from light.execution.risk_gateway import RiskCheckResult, RiskGateway, RiskLimits
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
@@ -230,6 +238,49 @@ class TestOpenPositions:
         result = gw.check_order(order, portfolio)
         assert result.passed is True
 
+    def test_different_option_contract_counts_as_new_open_position(self) -> None:
+        limits = RiskLimits(max_open_positions=1, max_position_pct=1.0)
+        gw = RiskGateway(limits=limits)
+        near = OptionContract(
+            underlying="NIFTY",
+            expiry=date(2025, 2, 27),
+            strike=23000.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+        far = OptionContract(
+            underlying="NIFTY",
+            expiry=date(2025, 2, 27),
+            strike=23500.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+        portfolio = _make_portfolio(
+            positions=(
+                _make_position(
+                    symbol="NIFTY",
+                    quantity=25,
+                    current_price=100.0,
+                    option_contract=near,
+                ),
+            )
+        )
+
+        result = gw.check_order(
+            _make_order(
+                symbol="NIFTY",
+                quantity=25,
+                limit_price=90.0,
+                option_contract=far,
+            ),
+            portfolio,
+        )
+
+        assert result.passed is False
+        assert any("open positions" in r.lower() for r in result.reasons)
+
 
 # ── Blocked symbol check ─────────────────────────────────────────────────────
 
@@ -254,6 +305,29 @@ class TestBlockedSymbol:
     def test_remove_nonexistent_symbol_is_noop(self) -> None:
         gw = RiskGateway()
         gw.remove_blocked_symbol("DOESNOTEXIST")  # should not raise
+
+    def test_blocked_option_contract_key_rejected(self) -> None:
+        contract = OptionContract(
+            underlying="NIFTY",
+            expiry=date(2025, 2, 27),
+            strike=23000.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+        gw = RiskGateway()
+        gw.add_blocked_symbol(contract.contract_key)
+        result = gw.check_order(
+            _make_order(
+                symbol="NIFTY",
+                quantity=25,
+                limit_price=100.0,
+                option_contract=contract,
+            ),
+            _make_portfolio(),
+        )
+        assert result.passed is False
+        assert any("block list" in r.lower() for r in result.reasons)
 
 
 # ── Reset daily counters ─────────────────────────────────────────────────────
@@ -358,6 +432,37 @@ class TestEdgeCases:
         portfolio = _make_portfolio(
             positions=(_make_position(symbol="RELIANCE", current_price=2500.0),)
         )
+        result = gw.check_order(order, portfolio)
+        assert result.passed is True
+
+    def test_option_market_order_uses_matching_contract_price_reference(self) -> None:
+        gw = RiskGateway(limits=RiskLimits(max_position_pct=1.0))
+        contract = OptionContract(
+            underlying="NIFTY",
+            expiry=date(2025, 2, 27),
+            strike=23000.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+        order = Order(
+            symbol="NIFTY",
+            side=Side.BUY,
+            quantity=25,
+            limit_price=None,
+            option_contract=contract,
+        )
+        portfolio = _make_portfolio(
+            positions=(
+                _make_position(
+                    symbol="NIFTY",
+                    quantity=25,
+                    current_price=100.0,
+                    option_contract=contract,
+                ),
+            )
+        )
+
         result = gw.check_order(order, portfolio)
         assert result.passed is True
 

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from datetime import date
 from typing import TYPE_CHECKING
 
 from light.core.types import (
     Exchange,
+    OptionContract,
+    OptionType,
     Order,
     OrderType,
     PortfolioState,
@@ -18,6 +21,7 @@ from light.execution.order_manager import OrderManager
 from light.execution.paper_broker import PaperBroker
 from light.execution.position_tracker import PositionTracker
 from light.execution.risk_gateway import RiskGateway, RiskLimits
+from light.observability.audit import DurableAuditLog
 from light.safety.kill_switch import KillSwitch
 
 if TYPE_CHECKING:
@@ -37,6 +41,7 @@ def _portfolio(
 
 def _pipeline(
     limits: RiskLimits | None = None,
+    audit_log: DurableAuditLog | None = None,
 ) -> tuple[
     ExecutionEngine,
     PaperBroker,
@@ -49,7 +54,7 @@ def _pipeline(
     broker.connect({})
     risk_gw = RiskGateway(limits=limits)
     tracker = PositionTracker()
-    om = OrderManager()
+    om = OrderManager(audit_log=audit_log)
     cost = CostEngine()
     engine = ExecutionEngine(
         broker=broker,
@@ -58,6 +63,7 @@ def _pipeline(
         order_manager=om,
         cost_engine=cost,
         alert_dispatcher=None,
+        audit_log=audit_log,
     )
     return engine, broker, tracker, om, risk_gw
 
@@ -446,3 +452,163 @@ class TestPaperTradingPipeline:
         assert pos is not None
         assert pos.quantity == 40
         assert pos.avg_price == 150.5
+
+    def test_grouped_option_call_spread_round_trips_in_paper_pipeline(self) -> None:
+        """A real grouped call spread should preserve contract/group identity."""
+        engine, broker, tracker, _, _ = _pipeline()
+        expiry = date(2025, 2, 27)
+        long_call = OptionContract(
+            underlying="NIFTY",
+            expiry=expiry,
+            strike=23000.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+        short_call = OptionContract(
+            underlying="NIFTY",
+            expiry=expiry,
+            strike=23100.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+        broker.set_quote(
+            "NIFTY",
+            Exchange.NFO,
+            option_contract=long_call,
+            last=100.0,
+            bid=99.0,
+            ask=101.0,
+        )
+        broker.set_quote(
+            "NIFTY",
+            Exchange.NFO,
+            option_contract=short_call,
+            last=80.0,
+            bid=79.0,
+            ask=81.0,
+        )
+
+        reports = engine.process_signals(
+            signals=[
+                Order(
+                    symbol="NIFTY",
+                    side=Side.BUY,
+                    quantity=25,
+                    order_type=OrderType.MARKET,
+                    option_contract=long_call,
+                    position_group_id="call-spread-1",
+                    strategy_id="spread",
+                ),
+                Order(
+                    symbol="NIFTY",
+                    side=Side.SELL,
+                    quantity=25,
+                    order_type=OrderType.MARKET,
+                    option_contract=short_call,
+                    position_group_id="call-spread-1",
+                    strategy_id="spread",
+                ),
+            ],
+            portfolio=_portfolio(),
+        )
+
+        assert [report.accepted for report in reports] == [True, True]
+
+        long_position = tracker.get_position("NIFTY", long_call, "call-spread-1")
+        short_position = tracker.get_position("NIFTY", short_call, "call-spread-1")
+        assert long_position is not None
+        assert long_position.quantity == 25
+        assert short_position is not None
+        assert short_position.quantity == -25
+
+        broker_positions = broker.get_positions()
+        assert sorted(
+            (position.instrument_key, position.position_group_id, position.quantity)
+            for position in broker_positions
+        ) == [
+            (long_call.contract_key, "call-spread-1", 25),
+            (short_call.contract_key, "call-spread-1", -25),
+        ]
+        assert engine.reconcile() == []
+
+    def test_grouped_option_call_spread_recovers_cleanly_from_audit(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        audit = DurableAuditLog(tmp_path / "audit")
+        engine, broker, tracker, _, _ = _pipeline(audit_log=audit)
+        expiry = date(2025, 2, 27)
+        long_call = OptionContract(
+            underlying="NIFTY",
+            expiry=expiry,
+            strike=23000.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+        short_call = OptionContract(
+            underlying="NIFTY",
+            expiry=expiry,
+            strike=23100.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+        broker.set_quote(
+            "NIFTY",
+            Exchange.NFO,
+            option_contract=long_call,
+            last=100.0,
+            bid=99.0,
+            ask=101.0,
+        )
+        broker.set_quote(
+            "NIFTY",
+            Exchange.NFO,
+            option_contract=short_call,
+            last=80.0,
+            bid=79.0,
+            ask=81.0,
+        )
+
+        reports = engine.process_signals(
+            signals=[
+                Order(
+                    symbol="NIFTY",
+                    side=Side.BUY,
+                    quantity=25,
+                    order_type=OrderType.MARKET,
+                    option_contract=long_call,
+                    position_group_id="call-spread-1",
+                    strategy_id="spread",
+                ),
+                Order(
+                    symbol="NIFTY",
+                    side=Side.SELL,
+                    quantity=25,
+                    order_type=OrderType.MARKET,
+                    option_contract=short_call,
+                    position_group_id="call-spread-1",
+                    strategy_id="spread",
+                ),
+            ],
+            portfolio=_portfolio(),
+        )
+
+        assert [report.accepted for report in reports] == [True, True]
+
+        tracker.reset()
+        recovery = engine.recover_from_audit(reconcile_with_broker=True)
+
+        assert recovery.recovered_orders == 2
+        assert recovery.recovered_fills == 2
+        assert recovery.recovered_risk_checks == 2
+        assert recovery.discrepancies == ()
+        restored_long = tracker.get_position("NIFTY", long_call, "call-spread-1")
+        restored_short = tracker.get_position("NIFTY", short_call, "call-spread-1")
+        assert restored_long is not None
+        assert restored_long.quantity == 25
+        assert restored_short is not None
+        assert restored_short.quantity == -25

@@ -50,7 +50,7 @@ class PaperBroker:
         self._connected = False
         self._latency_ms = latency_ms
         self._orders: dict[str, BrokerOrder] = {}
-        self._ledger = PortfolioLedger()
+        self._ledger = PortfolioLedger(allow_short_positions=True)
         self._quotes: dict[str, _PaperQuote] = {}
         self._available_quantities: dict[str, int] = {}
         self._position_meta: dict[str, tuple[Exchange, ProductType]] = {}
@@ -58,6 +58,9 @@ class PaperBroker:
 
     def connect(self, credentials: dict[str, str]) -> bool:
         self._connected = True
+        return True
+
+    def supports_position_groups(self) -> bool:
         return True
 
     def place_order(self, order: BrokerOrder) -> BrokerOrder:
@@ -117,7 +120,7 @@ class PaperBroker:
         positions: list[BrokerPosition] = []
         for position in self._ledger.get_all_positions():
             exchange, product_type = self._position_meta.get(
-                position.instrument_key,
+                position.position_key,
                 (Exchange.NSE, ProductType.CNC),
             )
             positions.append(
@@ -149,6 +152,7 @@ class PaperBroker:
                         if position.option_contract is not None
                         else 1
                     ),
+                    position_group_id=position.position_group_id,
                 )
             )
         return positions
@@ -206,7 +210,7 @@ class PaperBroker:
     def disconnect(self) -> None:
         self._connected = False
         self._orders.clear()
-        self._ledger = PortfolioLedger()
+        self._ledger = PortfolioLedger(allow_short_positions=True)
         self._quotes.clear()
         self._available_quantities.clear()
         self._position_meta.clear()
@@ -264,12 +268,15 @@ class PaperBroker:
 
     def _apply_fill(self, order: BrokerOrder) -> None:
         try:
+            self._validate_supported_short(order)
             self._ledger.apply_fill(
                 order.symbol,
                 order.side,
                 order.filled_quantity,
                 order.avg_fill_price,
+                strategy_id=order.strategy_id,
                 option_contract=order.option_contract,
+                position_group_id=order.position_group_id,
             )
         except AccountingError as exc:
             order.status = OrderStatus.REJECTED
@@ -282,7 +289,7 @@ class PaperBroker:
             return
 
         self._consume_available_quantity(order)
-        self._position_meta[order.instrument_key] = (order.exchange, order.product_type)
+        self._position_meta[order.position_key] = (order.exchange, order.product_type)
         self.set_quote(
             order.symbol,
             order.exchange,
@@ -380,6 +387,15 @@ class PaperBroker:
 
         current_position = self._ledger.get_position(symbol, option_contract)
         if current_position is None:
+            current_position = next(
+                (
+                    position
+                    for position in self._ledger.get_all_positions()
+                    if position.instrument_key == make_instrument_key(symbol, option_contract)
+                ),
+                None,
+            )
+        if current_position is None:
             return None
 
         return _PaperQuote(
@@ -407,3 +423,26 @@ class PaperBroker:
     ) -> str:
         exchange_value = cls._coerce_exchange(exchange).value
         return f"{make_instrument_key(symbol, option_contract)}:{exchange_value}"
+
+    def _validate_supported_short(self, order: BrokerOrder) -> None:
+        if order.side is not Side.SELL:
+            return
+
+        current = self._ledger.get_position(
+            order.symbol,
+            order.option_contract,
+            order.position_group_id,
+        )
+        held_quantity = 0 if current is None else max(current.quantity, 0)
+        if order.filled_quantity <= held_quantity:
+            return
+
+        if order.option_contract is None:
+            msg = (
+                f"Cannot sell {order.filled_quantity} of {order.symbol}: "
+                f"only {held_quantity} held"
+            )
+            raise AccountingError(msg)
+        if not order.position_group_id:
+            msg = "Opening short option positions requires position_group_id"
+            raise AccountingError(msg)

@@ -124,7 +124,9 @@ Main pipeline entry point. Processes each signal sequentially through the full p
 
 End-of-day reconciliation against broker-reported positions.
 
-- Calls `broker.get_positions()` and passes results to `PositionTracker.reconcile()`.
+- Calls `broker.get_positions()` and then routes reconciliation by broker capability:
+  - `supports_position_groups() == True` → exact `position_key` matching via `PositionTracker.reconcile()`
+  - `supports_position_groups() == False` → aggregated `instrument_key` matching via `PositionTracker.reconcile_aggregated_by_instrument()`
 - On mismatch, dispatches an alert (if `AlertDispatcher` is configured).
 - Catches broker exceptions, logs as `ERROR`, returns error message.
 - Emits a durable `RECONCILIATION_COMPLETED` event when an audit log is configured.
@@ -138,7 +140,8 @@ durable audit stream.
 - Replays order-state snapshots into `OrderManager`.
 - Replays fill events into `PositionTracker`.
 - Restores passed risk counters from the last durable risk snapshot.
-- Optionally reconciles the rebuilt state against broker positions before returning.
+- Optionally reconciles the rebuilt state against broker positions before returning,
+  using the same broker-capability split as ordinary reconciliation.
 
 #### `get_status() -> dict[str, Any]`
 
@@ -172,10 +175,10 @@ ExecutionReport
 
 **Step-by-step:**
 
-1. **Risk check** — `risk_gateway.check_order(signal, portfolio)`. If rejected:
-   increment `_orders_rejected`, dispatch alert, return rejected report.
-   For unpriced market orders, `ExecutionEngine` first tries to source a broker
-   quote and uses that quote-backed reference price for the risk check.
+1. **Risk check** — `risk_gateway.check_order(signal, portfolio, current_date=portfolio.date)`. If rejected:
+    increment `_orders_rejected`, dispatch alert, return rejected report.
+    For unpriced market orders, `ExecutionEngine` first tries to source a broker
+    quote and uses that quote-backed reference price for the risk check.
 2. **Build & track** — Create `BrokerOrder`, call `order_manager.submit_order()` (→ CREATED),
      advance to SUBMITTED.
 3. **Broker placement** — Pass a cloned `BrokerOrder` (including a copied
@@ -315,10 +318,10 @@ events. Conflicting recovered order IDs or idempotency keys fail closed.
 
 Maintains internal position state using the shared **PortfolioLedger** with
 weighted-average cost and end-of-day reconciliation against broker-reported
-positions. The execution path currently keeps that ledger on the default
-long-only setting for safety, but the tracker API still accepts
-`option_contract` and `position_group_id` so grouped option fills can round-trip
-through audit and recovery.
+positions. The tracker keeps cash-equity style paths long-only, but now allows
+opening grouped short option legs when an explicit `position_group_id` is
+provided so paper execution can model spread inventory without enabling generic
+naked shorts.
 
 ### Constructor
 
@@ -351,7 +354,8 @@ new_avg    = total_cost / (existing_qty + new_qty)
 **Validation — raises `ExecutionError` if:**
 
 - `quantity ≤ 0`, `price < 0`, or `cost < 0`.
-- Selling more than held (no shorting allowed).
+- Selling more than held for non-option positions.
+- Opening a short option leg without `position_group_id`.
 
 **Returns:** Updated `Position` object.
 
@@ -375,7 +379,10 @@ Clear all in-memory positions so recovery can replay fills from a clean ledger.
 
 #### `reconcile(broker_positions: list[BrokerPosition]) -> list[str]`
 
-Compare internal state against broker-reported positions.
+Compare internal state against broker-reported positions using exact
+`position_key` matching. This is the paper-broker path and preserves
+`position_group_id`, so the same option contract can reconcile cleanly across
+multiple spread groups.
 
 **Checks performed:**
 
@@ -388,6 +395,16 @@ Compare internal state against broker-reported positions.
 
 Returns a list of human-readable discrepancy messages (empty = clean).
 Does **not** auto-correct — discrepancies are surfaced for manual review.
+
+#### `reconcile_aggregated_by_instrument(broker_positions: list[BrokerPosition]) -> list[str]`
+
+Compare internal state against broker-reported positions after collapsing
+internal grouped positions down to `instrument_key`.
+
+- Used for live brokers such as Breeze that do **not** expose `position_group_id`.
+- Nets grouped long/short legs in the same contract before comparison.
+- Skips average-price mismatch checks when the internal aggregate contains both
+  long and short groups, because that broker-side average is not deterministic.
 
 #### `flatten_all() -> list[Order]`
 
@@ -443,16 +460,23 @@ internally, and auto-resets those counters when the trading date advances.
 Run all pre-trade risk checks **in sequence**:
 
 1. **Blocked symbol** — Is symbol on the block list?
-2. **Order value** — Estimated value < `max_order_value`?
-3. **Position concentration** — Would the resulting position exceed
+2. **Option lifecycle / supported shorts** — Reject expired option contracts,
+   reject unsupported naked shorts, require `position_group_id` for opening
+   short option legs, and reject short option opens on or after expiry.
+3. **Market price reference** — Unpriced market orders must have either a held
+   mark or a quote-backed reference price.
+4. **Order value** — Estimated value < `max_order_value`?
+5. **Position concentration** — Would the resulting position exceed
    `max_position_pct` of equity? If `portfolio.total_equity <= 0`, this check
    fails closed and rejects the order.
-4. **Daily order count** — Below `max_daily_orders`?
-5. **Daily turnover** — Cumulative turnover + this order < `max_daily_turnover`?
-6. **Open positions** — (BUY only) Would adding a new symbol exceed `max_open_positions`?
+6. **Daily order count** — Below `max_daily_orders`?
+7. **Daily turnover** — Cumulative turnover + this order < `max_daily_turnover`?
+8. **Open positions** — Would opening a new long or grouped short option
+   position exceed `max_open_positions`?
 
 Before running checks, the gateway auto-resets daily counters using
-`current_date` when supplied, or `date.today()` otherwise.
+`current_date` when supplied, `portfolio.date` when present, or `date.today()`
+otherwise.
 
 If **passed**: increments daily counters before returning.
 If **failed**: returns all failure reasons without incrementing counters.
@@ -500,6 +524,8 @@ Snapshot of current risk state: `daily_order_count`, `daily_turnover`,
 Simulated broker implementing `BrokerInterfaceProtocol`. PaperBroker now uses
 quote-aware fills, optional liquidity caps for partial fills, and shared-ledger
 inventory tracking instead of blindly filling every order at a magic price.
+Grouped option shorts are supported when the incoming order carries an explicit
+`position_group_id`; generic naked short cash positions remain rejected.
 
 ### Constructor
 
@@ -517,6 +543,11 @@ in order timestamps.
 
 Simulated authentication. Sets `_connected = True` and returns `True`.
 
+#### `supports_position_groups() -> bool`
+
+Returns `True`. `ExecutionEngine` uses this to reconcile paper positions by
+exact `position_key`, preserving grouped spread identity across recovery.
+
 #### `place_order(order: BrokerOrder) -> BrokerOrder`
 
 Submit an order using the current paper quote and liquidity model.
@@ -529,7 +560,8 @@ Submit an order using the current paper quote and liquidity model.
   not marketable, the order stays `PLACED`.
 - Optional per-symbol liquidity caps can produce `PARTIALLY_FILLED` orders or
   explicit rejects.
-- Successful fills update broker-side inventory through the shared ledger.
+- Successful fills update broker-side inventory through the shared ledger while
+  preserving `option_contract` and `position_group_id`.
 - Filled orders receive `submitted_at` and `filled_at` timestamps separated by
   the configured paper latency.
 - **Raises:** `BrokerConnectionError` if not connected.
@@ -543,7 +575,9 @@ not found.
 #### `get_positions() -> list[BrokerPosition]`
 
 All open paper positions reconstructed from the shared ledger. Raises
-`BrokerConnectionError` if not connected.
+`BrokerConnectionError` if not connected. Returned positions preserve
+`position_group_id`, so grouped option spreads can reconcile exactly after
+recovery.
 
 #### `get_order_status(broker_order_id: str) -> BrokerOrder`
 
@@ -579,7 +613,9 @@ PaperBroker translates filled broker orders into a shared `PortfolioLedger`, the
 derives `BrokerPosition` snapshots from that ledger.
 
 - **BUY:** weighted-average inventory is updated through the shared ledger.
-- **SELL:** quantity is reduced through the shared ledger; oversells are rejected.
+- **SELL:** quantity is reduced through the shared ledger; grouped option shorts
+  may open with explicit `position_group_id`, while non-option oversells remain
+  rejected.
 - **Marking:** `set_quote()` and successful fills refresh the broker-side mark.
 
 ---
@@ -673,6 +709,9 @@ Cancel an open order. Returns order with `status = CANCELLED`.
 #### `get_positions() -> list[BrokerPosition]`
 
 Query all open positions. Maps Breeze exchange/product codes to Light enums.
+Breeze positions do not include `position_group_id`, so execution recovery and
+reconciliation intentionally compare them at aggregated `instrument_key`
+granularity rather than exact spread-group identity.
 
 #### `get_order_status(broker_order_id: str) -> BrokerOrder`
 

@@ -35,9 +35,10 @@ def _make_order(**kwargs: object) -> Order:
 def _make_portfolio(
     cash: float = 1_000_000.0,
     positions: tuple[Position, ...] = (),
+    trading_date: date | None = None,
 ) -> PortfolioState:
     """Create a PortfolioState with sensible defaults."""
-    return PortfolioState(cash=cash, positions=positions)
+    return PortfolioState(cash=cash, positions=positions, date=trading_date)
 
 
 def _make_position(**kwargs: object) -> Position:
@@ -226,7 +227,7 @@ class TestOpenPositions:
         result = gw.check_order(order, portfolio)
         assert result.passed is True
 
-    def test_sell_order_skips_open_position_check(self) -> None:
+    def test_unsupported_short_sell_is_rejected(self) -> None:
         limits = RiskLimits(max_open_positions=1)
         gw = RiskGateway(limits=limits)
         pos = _make_position(symbol="RELIANCE", current_price=2500.0)
@@ -236,7 +237,8 @@ class TestOpenPositions:
         )
         portfolio = _make_portfolio(positions=(pos, pos2))
         result = gw.check_order(order, portfolio)
-        assert result.passed is True
+        assert result.passed is False
+        assert any("short selling" in r.lower() for r in result.reasons)
 
     def test_different_option_contract_counts_as_new_open_position(self) -> None:
         limits = RiskLimits(max_open_positions=1, max_position_pct=1.0)
@@ -465,6 +467,124 @@ class TestEdgeCases:
 
         result = gw.check_order(order, portfolio)
         assert result.passed is True
+
+    def test_grouped_short_option_is_allowed_before_expiry(self) -> None:
+        gw = RiskGateway(limits=RiskLimits(max_position_pct=1.0))
+        contract = OptionContract(
+            underlying="NIFTY",
+            expiry=date(2025, 2, 27),
+            strike=23000.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+        result = gw.check_order(
+            Order(
+                symbol="NIFTY",
+                side=Side.SELL,
+                quantity=25,
+                limit_price=100.0,
+                option_contract=contract,
+                position_group_id="call-spread-1",
+            ),
+            _make_portfolio(trading_date=date(2025, 2, 20)),
+        )
+        assert result.passed is True
+
+    def test_ungrouped_short_option_is_rejected(self) -> None:
+        gw = RiskGateway(limits=RiskLimits(max_position_pct=1.0))
+        contract = OptionContract(
+            underlying="NIFTY",
+            expiry=date(2025, 2, 27),
+            strike=23000.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+        result = gw.check_order(
+            Order(
+                symbol="NIFTY",
+                side=Side.SELL,
+                quantity=25,
+                limit_price=100.0,
+                option_contract=contract,
+            ),
+            _make_portfolio(trading_date=date(2025, 2, 20)),
+        )
+        assert result.passed is False
+        assert any("requires position_group_id" in reason for reason in result.reasons)
+
+    def test_short_option_on_expiry_day_is_rejected(self) -> None:
+        gw = RiskGateway(limits=RiskLimits(max_position_pct=1.0))
+        contract = OptionContract(
+            underlying="NIFTY",
+            expiry=date(2025, 2, 27),
+            strike=23000.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+        result = gw.check_order(
+            Order(
+                symbol="NIFTY",
+                side=Side.SELL,
+                quantity=25,
+                limit_price=100.0,
+                option_contract=contract,
+                position_group_id="call-spread-1",
+            ),
+            _make_portfolio(trading_date=contract.expiry),
+        )
+        assert result.passed is False
+        assert any("closed before expiry" in reason.lower() for reason in result.reasons)
+
+    def test_expired_option_contract_is_rejected(self) -> None:
+        gw = RiskGateway(limits=RiskLimits(max_position_pct=1.0))
+        contract = OptionContract(
+            underlying="NIFTY",
+            expiry=date(2025, 2, 27),
+            strike=23000.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+        result = gw.check_order(
+            Order(
+                symbol="NIFTY",
+                side=Side.BUY,
+                quantity=25,
+                limit_price=100.0,
+                option_contract=contract,
+                position_group_id="call-spread-1",
+            ),
+            _make_portfolio(trading_date=date(2025, 2, 28)),
+        )
+        assert result.passed is False
+        assert any("expired on" in reason.lower() for reason in result.reasons)
+
+    def test_short_option_counts_in_concentration_limit(self) -> None:
+        gw = RiskGateway(limits=RiskLimits(max_position_pct=0.001))
+        contract = OptionContract(
+            underlying="NIFTY",
+            expiry=date(2025, 2, 27),
+            strike=23000.0,
+            option_type=OptionType.CE,
+            exchange=Exchange.NFO,
+            lot_size=25,
+        )
+        result = gw.check_order(
+            Order(
+                symbol="NIFTY",
+                side=Side.SELL,
+                quantity=25,
+                limit_price=100.0,
+                option_contract=contract,
+                position_group_id="call-spread-1",
+            ),
+            _make_portfolio(trading_date=date(2025, 2, 20)),
+        )
+        assert result.passed is False
+        assert any("concentration" in reason.lower() for reason in result.reasons)
 
     def test_multiple_failures_reported(self) -> None:
         limits = RiskLimits(

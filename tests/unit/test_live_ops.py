@@ -48,6 +48,9 @@ class FakeBroker:
     def connect(self, credentials: dict[str, str]) -> bool:
         return True
 
+    def supports_position_groups(self) -> bool:
+        return False
+
     def place_order(self, order: BrokerOrder) -> BrokerOrder:
         if self.fail_place:
             raise BrokerError("Broker down")

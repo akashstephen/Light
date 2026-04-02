@@ -49,9 +49,13 @@ class FakeBroker:
         self.should_fail: bool = False
         self.available_quantity: int | None = None
         self.reject_reason: str | None = None
+        self.supports_position_groups_result: bool = False
 
     def connect(self, credentials: dict[str, str]) -> bool:
         return True
+
+    def supports_position_groups(self) -> bool:
+        return self.supports_position_groups_result
 
     def place_order(self, order: BrokerOrder) -> BrokerOrder:
         if self.should_fail:
@@ -123,7 +127,12 @@ class FakeRiskGateway:
         self._daily_turnover = 0.0
         self._last_reset_date: str | None = None
 
-    def check_order(self, order: Order, portfolio: PortfolioState) -> RiskCheckResult:
+    def check_order(
+        self,
+        order: Order,
+        portfolio: PortfolioState,
+        current_date: date | None = None,
+    ) -> RiskCheckResult:
         self.checked_orders.append(order)
         if order.symbol in self.reject_symbols:
             return RiskCheckResult(
@@ -133,7 +142,7 @@ class FakeRiskGateway:
             )
         self._daily_order_count += 1
         self._daily_turnover += float(order.quantity * (order.limit_price or 0.0))
-        self._last_reset_date = date.today().isoformat()
+        self._last_reset_date = (current_date or portfolio.date or date.today()).isoformat()
         return RiskCheckResult(passed=True, reasons=(), order=order)
 
     def get_risk_report(self) -> dict[str, object]:
@@ -163,6 +172,8 @@ class FakePositionTracker:
     def __init__(self) -> None:
         self._positions: dict[str, Position] = {}
         self._reconcile_result: list[str] = []
+        self._aggregated_reconcile_result: list[str] | None = None
+        self.last_reconcile_mode: str | None = None
 
     def apply_fill(
         self,
@@ -205,10 +216,23 @@ class FakePositionTracker:
         return list(self._positions.values())
 
     def reconcile(self, broker_positions: list[BrokerPosition]) -> list[str]:
+        self.last_reconcile_mode = "exact"
+        return self._reconcile_result
+
+    def reconcile_aggregated_by_instrument(
+        self,
+        broker_positions: list[BrokerPosition],
+    ) -> list[str]:
+        self.last_reconcile_mode = "aggregated"
+        if self._aggregated_reconcile_result is not None:
+            return self._aggregated_reconcile_result
         return self._reconcile_result
 
     def set_reconcile_result(self, result: list[str]) -> None:
         self._reconcile_result = result
+
+    def set_aggregated_reconcile_result(self, result: list[str]) -> None:
+        self._aggregated_reconcile_result = result
 
 
 class FakeOrderManager:
@@ -453,6 +477,7 @@ class TestHappyPath:
                     quantity=50,
                     limit_price=120.0,
                     option_contract=contract,
+                    position_group_id="call-spread-1",
                 )
             ],
             _make_portfolio(),
@@ -465,9 +490,13 @@ class TestHappyPath:
         assert broker_order.expiry == contract.expiry
         assert broker_order.strike == contract.strike
         assert broker_order.option_type is contract.option_type
-        position = tracker.get_position("NIFTY", contract)
+        assert broker_order.position_group_id == "call-spread-1"
+        assert report.broker_order is not None
+        assert report.broker_order.position_group_id == "call-spread-1"
+        position = tracker.get_position("NIFTY", contract, "call-spread-1")
         assert position is not None
         assert position.option_contract == contract
+        assert position.position_group_id == "call-spread-1"
 
     def test_cost_computed_on_fill(self) -> None:
         cost = CostBreakdown(
@@ -685,6 +714,30 @@ class TestReconciliation:
         engine, *_ = _build_engine()
         result = engine.reconcile()
         assert result == []
+
+    def test_reconcile_uses_exact_matching_for_group_aware_broker(self) -> None:
+        tracker = FakePositionTracker()
+        tracker.set_reconcile_result(["exact"])
+        broker = FakeBroker()
+        broker.supports_position_groups_result = True
+        engine, _, _, _, _, _, _ = _build_engine(broker=broker, tracker=tracker)
+
+        result = engine.reconcile()
+
+        assert result == ["exact"]
+        assert tracker.last_reconcile_mode == "exact"
+
+    def test_reconcile_uses_aggregated_matching_for_live_broker(self) -> None:
+        tracker = FakePositionTracker()
+        tracker.set_reconcile_result(["exact"])
+        tracker.set_aggregated_reconcile_result(["aggregated"])
+        broker = FakeBroker()
+        engine, _, _, _, _, _, _ = _build_engine(broker=broker, tracker=tracker)
+
+        result = engine.reconcile()
+
+        assert result == ["aggregated"]
+        assert tracker.last_reconcile_mode == "aggregated"
 
     def test_reconcile_sends_alert_on_mismatch(self) -> None:
         tracker = FakePositionTracker()

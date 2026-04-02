@@ -84,6 +84,24 @@ class TestOptionsMaster:
         assert master.all_contracts(underlying="NIFTY", option_type="PE") == [near_put]
         assert master.available_underlyings() == ["BANKNIFTY", "NIFTY"]
 
+    def test_list_expiries_can_filter_on_or_after_date(self, tmp_path: Path) -> None:
+        master = OptionsMaster(tmp_path / "options_master.json")
+        for expiry in (date(2025, 2, 6), date(2025, 2, 27), date(2025, 3, 27)):
+            master.add_contract(
+                OptionContract(
+                    underlying="NIFTY",
+                    expiry=expiry,
+                    strike=23000.0,
+                    option_type=OptionType.CE,
+                    lot_size=25,
+                )
+            )
+
+        assert master.list_expiries("NIFTY", on_or_after=date(2025, 2, 7)) == [
+            date(2025, 2, 27),
+            date(2025, 3, 27),
+        ]
+
     def test_lookup_missing_contract_raises(self, tmp_path: Path) -> None:
         master = OptionsMaster(tmp_path / "options_master.json")
         with pytest.raises(DataNotFoundError, match="Option contract not found"):

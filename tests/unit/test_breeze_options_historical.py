@@ -11,6 +11,7 @@ from light.core.types import OptionContract, OptionType
 from light.data.bootstrap_breeze_options import bootstrap_breeze_options_history
 from light.data.breeze_options_historical import (
     BreezeOptionsHistoricalIngester,
+    option_expiry_parquet_path,
     resolve_breeze_option_plans,
 )
 from light.data.options_master import OptionsMaster
@@ -175,6 +176,88 @@ class TestBreezeOptionsHistoricalIngester:
         assert len(plans) == 1
         assert plans[0].contract.option_type is OptionType.PE
         assert plans[0].contract.underlying == "NIFTY"
+
+    def test_resolve_plans_can_limit_to_upcoming_expiries(self, tmp_path: Path) -> None:
+        master_file = tmp_path / "options_master.json"
+        master = OptionsMaster(master_file)
+        for expiry in (date(2025, 2, 6), date(2025, 2, 13), date(2025, 2, 27)):
+            for option_type in (OptionType.CE, OptionType.PE):
+                master.add_contract(
+                    OptionContract(
+                        underlying="NIFTY",
+                        expiry=expiry,
+                        strike=23000.0,
+                        option_type=option_type,
+                        lot_size=25,
+                    )
+                )
+        master.save()
+
+        plans = resolve_breeze_option_plans(
+            start=date(2025, 2, 1),
+            end=date(2025, 2, 28),
+            underlyings=["NIFTY"],
+            master_file=master_file,
+            upcoming_expiries=2,
+            expiry_reference_date=date(2025, 2, 7),
+        )
+
+        assert sorted({plan.contract.expiry for plan in plans}) == [
+            date(2025, 2, 13),
+            date(2025, 2, 27),
+        ]
+
+    def test_resolve_plans_resume_from_existing_data(self, tmp_path: Path) -> None:
+        master_file = tmp_path / "options_master.json"
+        master = OptionsMaster(master_file)
+        call = OptionContract(
+            underlying="NIFTY",
+            expiry=date(2025, 2, 27),
+            strike=23000.0,
+            option_type=OptionType.CE,
+            lot_size=25,
+        )
+        put = OptionContract(
+            underlying="NIFTY",
+            expiry=date(2025, 2, 27),
+            strike=23000.0,
+            option_type=OptionType.PE,
+            lot_size=25,
+        )
+        master.add_contract(call)
+        master.add_contract(put)
+        master.save()
+
+        parquet_path = option_expiry_parquet_path(
+            tmp_path,
+            underlying="NIFTY",
+            expiry=date(2025, 2, 27),
+        )
+        parquet_path.parent.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame(
+            {
+                "contract_key": [call.contract_key, call.contract_key, put.contract_key],
+                "date": [
+                    date(2025, 1, 1),
+                    date(2025, 1, 3),
+                    date(2025, 1, 5),
+                ],
+            }
+        ).to_parquet(parquet_path)
+
+        plans = resolve_breeze_option_plans(
+            start=date(2025, 1, 1),
+            end=date(2025, 1, 5),
+            underlyings=["NIFTY"],
+            master_file=master_file,
+            data_dir=tmp_path,
+            resume_existing=True,
+        )
+
+        assert len(plans) == 1
+        assert plans[0].contract == call
+        assert plans[0].start_date == date(2025, 1, 4)
+        assert plans[0].end_date == date(2025, 1, 5)
 
 
 class TestBootstrapBreezeOptionsHistory:

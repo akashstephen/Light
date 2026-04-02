@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 from light.core.errors import ConfigError, DataError
 from light.data.breeze_historical import (
     DEFAULT_BREEZE_MASTER_FILE,
+    DEFAULT_BREEZE_REQUEST_SLEEP_SECONDS,
     BreezeHistoricalIngester,
     resolve_breeze_symbol_plans,
 )
@@ -47,7 +48,7 @@ def bootstrap_breeze_ohlcv_history(
     env_file: Path | str | None = None,
     limit: int | None = None,
     chunk_days: int = 365,
-    request_sleep_seconds: float = 0.25,
+    request_sleep_seconds: float = DEFAULT_BREEZE_REQUEST_SLEEP_SECONDS,
     run_qc: bool = True,
     ingester: BreezeHistoricalIngester | None = None,
 ) -> BreezeOHLCVBootstrapReport:
@@ -174,8 +175,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--sleep-seconds",
         type=float,
-        default=0.25,
-        help="Pause between symbol requests to reduce API pressure",
+        default=DEFAULT_BREEZE_REQUEST_SLEEP_SECONDS,
+        help=(
+            "Pause between symbol requests to reduce API pressure; defaults to "
+            "0.75s to stay under ICICI's published 100 calls/minute limit"
+        ),
     )
     parser.add_argument(
         "--skip-qc",

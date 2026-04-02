@@ -563,6 +563,25 @@ scripts/run_breeze_options_job.sh \
 
 After that works, widen the date range and remove the `--limit` cap.
 
+For the larger historical backfill needed by local backtests, use the Nifty VM
+wrapper instead of hand-building the lower-level CLI each time:
+
+```bash
+scripts/run_nifty_options_backfill.sh
+```
+
+That wrapper refreshes the Nifty `options_master.json` from ICICI's daily
+security-master archive, then runs the Breeze historical collector with:
+
+- `--resume-existing` so partially completed runs continue from existing Parquet coverage,
+- `--resume-overlap-days 1` so the latest stored day is refreshed on reruns,
+- a default 365-day backfill window for currently listed contracts, and
+- `--sleep-seconds 0.75` to stay below ICICI's published `100 API calls per minute` limit.
+
+Set `LIGHT_NIFTY_BACKFILL_DAYS`, `LIGHT_NIFTY_START`, `LIGHT_NIFTY_END`, or
+`LIGHT_NIFTY_UPCOMING_EXPIRIES` in the VM environment when you need a narrower
+historical slice.
+
 #### `save_adjustment_factors`
 
 ```python

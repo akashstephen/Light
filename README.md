@@ -46,6 +46,9 @@ See [Getting Started](docs/getting-started.md) for a full tutorial including you
 - **Canonical data syncs back locally** via `scripts/sync_gcp_data.sh` so
   research and backtests can run on the iMac against the same Parquet layouts
   the VM produced.
+- **Historical Nifty options backfills** can be run on the VM with
+  `scripts/run_nifty_options_backfill.sh`, which refreshes the ICICI options
+  master and resumes interrupted historical pulls safely.
 
 ## Architecture
 

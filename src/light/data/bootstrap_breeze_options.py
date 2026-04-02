@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from light.core.errors import ConfigError, DataError
+from light.data.breeze_historical import DEFAULT_BREEZE_REQUEST_SLEEP_SECONDS
 from light.data.breeze_options_historical import (
     BreezeOptionPlan,
     BreezeOptionsHistoricalIngester,
@@ -45,11 +46,14 @@ def bootstrap_breeze_options_history(
     underlyings: Sequence[str],
     master_file: Path | str = DEFAULT_OPTIONS_MASTER_FILE,
     expiries: Sequence[date] | None = None,
+    upcoming_expiries: int | None = None,
     option_types: Sequence[str] | None = None,
     env_file: Path | str | None = None,
     limit: int | None = None,
     chunk_days: int = 365,
-    request_sleep_seconds: float = 0.25,
+    request_sleep_seconds: float = DEFAULT_BREEZE_REQUEST_SLEEP_SECONDS,
+    resume_existing: bool = False,
+    resume_overlap_days: int = 0,
     run_qc: bool = True,
     ingester: BreezeOptionsHistoricalIngester | None = None,
 ) -> BreezeOptionsBootstrapReport:
@@ -67,8 +71,12 @@ def bootstrap_breeze_options_history(
         underlyings=underlyings,
         master_file=master_file,
         expiries=expiries,
+        upcoming_expiries=upcoming_expiries,
         option_types=option_types,
         limit=limit,
+        data_dir=data_dir,
+        resume_existing=resume_existing,
+        resume_overlap_days=resume_overlap_days,
     )
 
     active_ingester = ingester or BreezeOptionsHistoricalIngester(
@@ -136,12 +144,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         dest="underlyings",
         help="Underlying to ingest from the options master (repeatable)",
     )
-    parser.add_argument(
+    expiry_group = parser.add_mutually_exclusive_group()
+    expiry_group.add_argument(
         "--expiry",
         action="append",
         dest="expiries",
         type=_parse_iso_date,
         help="Optional expiry filter in YYYY-MM-DD format (repeatable)",
+    )
+    expiry_group.add_argument(
+        "--upcoming-expiries",
+        type=int,
+        help="Optionally limit collection to the nearest N expiries on or after --end",
     )
     parser.add_argument(
         "--option-type",
@@ -181,8 +195,28 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--sleep-seconds",
         type=float,
-        default=0.25,
-        help="Pause between contract requests to reduce API pressure",
+        default=DEFAULT_BREEZE_REQUEST_SLEEP_SECONDS,
+        help=(
+            "Pause between contract requests to reduce API pressure; defaults to "
+            "0.75s to stay under ICICI's published 100 calls/minute limit"
+        ),
+    )
+    parser.add_argument(
+        "--resume-existing",
+        action="store_true",
+        help=(
+            "Skip fully-covered contracts and resume partially collected ones "
+            "from existing Parquet data"
+        ),
+    )
+    parser.add_argument(
+        "--resume-overlap-days",
+        type=int,
+        default=0,
+        help=(
+            "When resuming existing chains, re-pull this many trailing days to "
+            "refresh recent data"
+        ),
     )
     parser.add_argument(
         "--skip-qc",
@@ -199,11 +233,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             underlyings=args.underlyings,
             master_file=args.master_file,
             expiries=args.expiries,
+            upcoming_expiries=args.upcoming_expiries,
             option_types=args.option_types,
             env_file=args.env_file,
             limit=args.limit,
             chunk_days=args.chunk_days,
             request_sleep_seconds=args.sleep_seconds,
+            resume_existing=args.resume_existing,
+            resume_overlap_days=args.resume_overlap_days,
             run_qc=not args.skip_qc,
         )
     except (ConfigError, DataError, ValueError) as exc:

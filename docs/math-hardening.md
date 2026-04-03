@@ -37,8 +37,6 @@ drawdowns = np.where(peak > 0, (equities - peak) / peak, 0.0)
 **Citation:** Standard practice in financial software — see QuantLib's
 `MaxDrawdown` class which guards against zero-peak scenarios.
 
----
-
 ### A2. Backtest Engine — Profit Factor Infinity
 
 **File:** `src/light/backtest/engine.py` ~L430
@@ -959,12 +957,130 @@ defensive copies when necessary."
 
 ---
 
+### C8. Cost Calibration - Timezone-Safe Intraday Bucket Classification
+
+**Files:** `src/light/costs/calibrator.py`, `src/light/execution/shadow_executor.py`
+
+**Change:** Aware timestamps are now normalized to `Asia/Kolkata` before
+intraday bucket classification. Naive timestamps continue to be treated as
+already-local market timestamps.
+
+**Reasoning:** Cost calibration is regime-aware, so mis-bucketing a UTC broker
+timestamp into the wrong local liquidity window corrupts both the bucket's EWMA
+state and every downstream estimate that depends on it. The correct invariant is
+that all aware timestamps are compared in exchange-local time before market
+regime lookup.
+
+**Verification:** Regression tests now cover UTC-aware timestamps that should map
+to the correct IST bucket and confirm that live/shadow-derived timestamps do not
+drift into the wrong intraday regime.
+
+**Citation:** Exchange-local session classification is standard market
+microstructure practice; see Harris, L. (2003). *Trading and Exchanges*, Ch. 4
+and Ch. 6.
+
+---
+
+### C9. Cost Calibration - Robust Outlier Rejection Without History Pollution
+
+**File:** `src/light/costs/calibrator.py`
+
+**Change:** Rejected slippage outliers are no longer appended to the rolling
+observation history, and zero-dispersion histories now use a 1 bp MAD floor
+before converting MAD to a robust sigma estimate.
+
+**Reasoning:** A rejected outlier should not influence future robust-scale
+estimates; otherwise the rejection path still contaminates subsequent windows.
+Similarly, `MAD == 0` is common in quiet histories and must not cause absurd new
+observations to fail open merely because recent fills were identical.
+
+**Verification:** Regression tests now prove that zero-MAD histories still reject
+absurd fills and that outlier rejections do not pollute the stored recent
+observation set.
+
+**Citation:** Leys, C. et al. (2013). "Detecting outliers: Do not use standard
+deviation around the mean, use absolute deviation around the median." *Journal
+of Experimental Social Psychology*, 49(4), 764-766.
+
+---
+
+### C10. Digital Twin - No Phantom Fills on Zero Executable Volume
+
+**File:** `src/light/simulation/digital_twin.py`
+
+**Change:** Touched limit orders now require strictly positive executable
+participation to be reported as fills, and replay skips any defensive
+zero-quantity fill artifacts.
+
+**Reasoning:** A replay engine that records `filled=True` while quantity remains
+zero violates basic trade accounting invariants and can create phantom fills in
+position, cash, and PnL timelines. Touching price is not sufficient if the
+simulated participation cap implies zero executable quantity.
+
+**Verification:** Regression tests now cover touched zero-volume limits and prove
+that replay output contains no phantom fills when participation rounds to zero.
+
+**Citation:** Harris, L. (2003). *Trading and Exchanges*, Ch. 4; Kissell, R.
+(2014). *The Science of Algorithmic Trading and Portfolio Management*, Ch. 11.
+
+---
+
+### C11. Portfolio Greeks - Mixed Near-Expiry Books Stay Numerically Usable
+
+**File:** `src/light/options/greeks.py`
+
+**Change:** Portfolio aggregation now excludes undefined near-expiry
+`gamma/theta/vega` legs when other active legs remain finite, while still
+returning `NaN` when all active legs are inside the undefined regime.
+
+**Reasoning:** A single near-expiry leg should not poison an otherwise
+well-defined portfolio aggregate, but returning zero for a fully undefined book
+would be equally wrong because it implies known neutral risk where no reliable
+estimate exists. The implemented rule preserves usability without inventing
+certainty.
+
+**Verification:** Regression tests cover both mixed finite/undefined books and
+all-near-expiry books, asserting finite mixed aggregates and `NaN` when every
+active leg is undefined.
+
+**Citation:** Hull, J.C. (2021). *Options, Futures, and Other Derivatives*, 11th
+ed., Ch. 19; Taleb, N.N. (1997). *Dynamic Hedging*, Ch. 7.
+
+---
+
+### C12. IV Surface - Forward-Aware Normalization and True 25-Delta Skew
+
+**File:** `src/light/options/iv_surface.py`
+
+**Change:** Surface construction now accepts explicit forward prices or carry
+inputs for `log(K/F)` normalization, and `skew_25d` is computed from true
+25-delta strikes via a fixed-point delta mapping instead of a fixed
+`±0.1` log-moneyness shortcut.
+
+**Reasoning:** Spot-anchored normalization is a modeling simplification that can
+shift the smile anchor when carry matters, while a fixed log-moneyness proxy is
+not mathematically equivalent to 25-delta skew across maturities or volatility
+regimes. True delta-based strike mapping better matches how practitioners quote
+surface skew.
+
+**Verification:** Regression tests now cover forward-aware surface construction
+and demonstrate that short-dated `skew_25d` is derived from the actual 25-delta
+locations rather than an arbitrary fixed offset.
+
+**Citation:** Gatheral, J. (2006). *The Volatility Surface*, Ch. 2 and Ch. 7;
+Hull, J.C. (2021). *Options, Futures, and Other Derivatives*, 11th ed., Ch. 20.
+
+---
+
 ### Part C Branch Verification
 
 - `uv run ruff check` on touched source and test files: passed
 - `uv run mypy` on touched source files: passed
 - targeted unit tests for the touched modules: passed
-- `uv run pytest` full suite: `935 passed`
+- `uv run ruff check src/ tests/`: passed
+- `uv run mypy src/`: only the same two pre-existing dashboard `unused-ignore`
+  findings remain
+- `uv run pytest` full suite: `1119 passed, 1 warning`
 
 ## Part C Summary (Implemented)
 
@@ -977,6 +1093,11 @@ defensive copies when necessary."
 | C5 | digital_twin | Include transaction costs in replay PnL | Cost-aware execution realism | Kissell 2014; Harris 2003 |
 | C6 | feature_store | Use full-frame row hashing | Cache integrity | pandas docs |
 | C7 | execution | Defensive copies for mutable orders | State isolation | Bloch 2018 |
+| C8 | calibrator | Normalize aware timestamps to IST buckets | Exchange-local regime truth | Harris 2003 |
+| C9 | calibrator | Keep rejected outliers out of history and harden zero-MAD paths | Robust scale estimation | Leys et al. 2013 |
+| C10 | digital_twin | Block zero-volume phantom fills | Replay accounting invariants | Harris 2003; Kissell 2014 |
+| C11 | greeks | Ignore undefined legs in mixed near-expiry aggregates | Partial observability without fake zeros | Hull 2021; Taleb 1997 |
+| C12 | iv_surface | Use forward-aware normalization and true 25-delta skew | Surface quote consistency | Gatheral 2006; Hull 2021 |
 
 ---
 
@@ -1004,3 +1125,8 @@ defensive copies when necessary."
 | B3 | cemetery | Bayesian resurrection | Posterior updating | Bayes 1763, Bernardo 1994 |
 | B4 | health_scoring | Sigmoid + time-decay | Logistic function | Kahneman-Tversky 1979 |
 | B5 | walk_forward | BCa + Deflated Sharpe | Multiple testing | Harvey et al. 2016, Efron 1987 |
+| C8 | calibrator | IST normalization for aware timestamps | Session-time invariance | Harris 2003 |
+| C9 | calibrator | Reject outliers before storing them | Robust MAD filtering | Leys et al. 2013 |
+| C10 | digital_twin | Zero-volume touched limits do not fill | Replay accounting invariants | Harris 2003; Kissell 2014 |
+| C11 | greeks | NaN-safe mixed near-expiry aggregation | Partial observability | Hull 2021; Taleb 1997 |
+| C12 | iv_surface | Forward-aware normalization + true 25-delta skew | Surface quote consistency | Gatheral 2006; Hull 2021 |

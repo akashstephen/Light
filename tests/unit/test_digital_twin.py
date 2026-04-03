@@ -119,6 +119,15 @@ class TestFillModel:
         )
         assert not result.filled  # high=101 < limit=102
 
+    def test_limit_touch_with_zero_volume_does_not_fill(self) -> None:
+        fm = FillModel(spread_bps=5.0)
+        result = fm.attempt_fill(
+            is_buy=True, limit_price=99.5, order_qty=100,
+            bar_open=100, bar_high=101, bar_low=99, bar_close=100, bar_volume=0,
+        )
+        assert not result.filled
+        assert result.partial_fill_ratio == 0.0
+
     def test_partial_fill_large_order(self) -> None:
         fm = FillModel(spread_bps=5.0, max_participation_rate=0.10)
         result = fm.attempt_fill(
@@ -240,6 +249,16 @@ class TestReplayEngine:
         engine = ReplayEngine(fill_model=FillModel(spread_bps=0), cost_engine=_FixedCostEngine())
         result = engine.replay(bars, strategy_fn=strategy)
         assert result.pnl == pytest.approx(-20.0)
+
+    def test_zero_volume_limit_touch_does_not_create_phantom_fill(self) -> None:
+        def strategy(bar: ReplayBar, pos: float) -> tuple | None:
+            return (True, False, 99.5, 100)
+
+        bars = [_make_bar(0, o=100.0, h=101.0, l=99.0, c=100.0, vol=0)]
+        engine = ReplayEngine(fill_model=FillModel(spread_bps=0), cost_engine=None)
+        result = engine.replay(bars, strategy_fn=strategy)
+        assert result.fills == []
+        assert result.pnl == pytest.approx(0.0)
 
 
 # ---------------------------------------------------------------------------

@@ -6,8 +6,10 @@ from datetime import UTC, datetime
 
 import pytest
 
+from light.core.constants import IST
 from light.costs.calibrator import (
     CostCalibrationConfig,
+    CostConfidence,
     CostEstimate,
     CostObservation,
     OnlineCostCalibrator,
@@ -32,7 +34,7 @@ def _obs(
     fill_latency_ms: float = 50.0,
 ) -> CostObservation:
     if timestamp is None:
-        timestamp = datetime(2024, 6, 15, 10, 30, tzinfo=UTC)
+        timestamp = datetime(2024, 6, 15, 10, 30, tzinfo=IST)
     return CostObservation(
         instrument=instrument,
         timestamp=timestamp,
@@ -53,39 +55,43 @@ def _obs(
 
 class TestClassifyTimeBucket:
     def test_open_auction(self) -> None:
-        ts = datetime(2024, 6, 15, 9, 10, tzinfo=UTC)
+        ts = datetime(2024, 6, 15, 9, 10, tzinfo=IST)
         assert classify_time_bucket(ts) == TimeBucket.OPEN_AUCTION
 
     def test_early_morning(self) -> None:
-        ts = datetime(2024, 6, 15, 9, 30, tzinfo=UTC)
+        ts = datetime(2024, 6, 15, 9, 30, tzinfo=IST)
         assert classify_time_bucket(ts) == TimeBucket.EARLY_MORNING
 
     def test_mid_morning(self) -> None:
-        ts = datetime(2024, 6, 15, 10, 30, tzinfo=UTC)
+        ts = datetime(2024, 6, 15, 10, 30, tzinfo=IST)
         assert classify_time_bucket(ts) == TimeBucket.MID_MORNING
 
     def test_lunch(self) -> None:
-        ts = datetime(2024, 6, 15, 12, 0, tzinfo=UTC)
+        ts = datetime(2024, 6, 15, 12, 0, tzinfo=IST)
         assert classify_time_bucket(ts) == TimeBucket.LUNCH
 
     def test_afternoon(self) -> None:
-        ts = datetime(2024, 6, 15, 14, 0, tzinfo=UTC)
+        ts = datetime(2024, 6, 15, 14, 0, tzinfo=IST)
         assert classify_time_bucket(ts) == TimeBucket.AFTERNOON
 
     def test_closing_approach(self) -> None:
-        ts = datetime(2024, 6, 15, 15, 0, tzinfo=UTC)
+        ts = datetime(2024, 6, 15, 15, 0, tzinfo=IST)
         assert classify_time_bucket(ts) == TimeBucket.CLOSING_APPROACH
 
     def test_close_auction(self) -> None:
-        ts = datetime(2024, 6, 15, 15, 20, tzinfo=UTC)
+        ts = datetime(2024, 6, 15, 15, 20, tzinfo=IST)
         assert classify_time_bucket(ts) == TimeBucket.CLOSE_AUCTION
 
     def test_expiry_day_override(self) -> None:
-        ts = datetime(2024, 6, 15, 10, 30, tzinfo=UTC)
+        ts = datetime(2024, 6, 15, 10, 30, tzinfo=IST)
         assert (
             classify_time_bucket(ts, is_expiry_day=True)
             == TimeBucket.EXPIRY_DAY_OVERRIDE
         )
+
+    def test_aware_timestamps_are_normalized_to_ist(self) -> None:
+        ts = datetime(2024, 6, 15, 4, 0, tzinfo=UTC)  # 09:30 IST
+        assert classify_time_bucket(ts) == TimeBucket.EARLY_MORNING
 
 
 # ── EWMA Observation ─────────────────────────────────────────────────────────
@@ -128,6 +134,22 @@ class TestObserve:
         assert m_open is not None and m_lunch is not None
         assert m_open.spread_bps > m_lunch.spread_bps
 
+    def test_zero_mad_history_rejects_extreme_outlier_without_storing_it(self) -> None:
+        cal = OnlineCostCalibrator()
+        for _ in range(5):
+            cal.observe(_obs(order_price=2500.0, fill_price=2500.25))
+
+        model_before = cal.get_model("RELIANCE", TimeBucket.MID_MORNING)
+        assert model_before is not None
+        assert model_before.n_observations == 5
+
+        cal.observe(_obs(order_price=2500.0, fill_price=2600.0))
+
+        model_after = cal.get_model("RELIANCE", TimeBucket.MID_MORNING)
+        assert model_after is not None
+        assert model_after.n_observations == 5
+        assert len(cal.observations) == 5
+
 
 # ── Cost Estimate (with fallback) ────────────────────────────────────────────
 
@@ -137,17 +159,26 @@ class TestCostEstimate:
         config = CostCalibrationConfig(min_observations_for_calibrated=1)
         cal = OnlineCostCalibrator(config=config)
         cal.observe(_obs())
-        ts = datetime(2024, 6, 15, 10, 30, tzinfo=UTC)
+        ts = datetime(2024, 6, 15, 10, 30, tzinfo=IST)
         est = cal.get_cost_estimate("RELIANCE", "BUY", 0.01, ts)
         assert isinstance(est, CostEstimate)
         assert est.spread_bps > 0
 
     def test_unknown_instrument_returns_default(self) -> None:
         cal = OnlineCostCalibrator()
-        ts = datetime(2024, 6, 15, 10, 30, tzinfo=UTC)
+        ts = datetime(2024, 6, 15, 10, 30, tzinfo=IST)
         est = cal.get_cost_estimate("UNKNOWN_SYM", "BUY", 0.01, ts)
         assert isinstance(est, CostEstimate)
         assert est.spread_bps > 0
+
+    def test_utc_timestamp_matches_ist_bucket(self) -> None:
+        config = CostCalibrationConfig(min_observations_for_calibrated=1)
+        cal = OnlineCostCalibrator(config=config)
+        cal.observe(_obs(time_bucket=TimeBucket.EARLY_MORNING))
+        ts = datetime(2024, 6, 15, 4, 0, tzinfo=UTC)  # 09:30 IST
+        est = cal.get_cost_estimate("RELIANCE", "BUY", 0.01, ts)
+        assert est.confidence is CostConfidence.CALIBRATED
+        assert est.n_observations == 1
 
 
 # ── Export ────────────────────────────────────────────────────────────────────

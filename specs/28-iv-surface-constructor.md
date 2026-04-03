@@ -21,6 +21,9 @@ Construct and store implied volatility surfaces (strike × expiry → IV) for Ni
 - Daily surface snapshots stored in feature store
 - Historical surface database (minimum 3 years for backtesting)
 - Surface dislocation detection (residuals from fitted surface)
+- Forward-aware strike normalization when a forward price or carry inputs are
+  available
+- 25-delta skew computed from delta-implied strikes, not a fixed log-moneyness shortcut
 
 ### Out of Scope (Deferred)
 - Real-time surface updates (intraday)
@@ -44,6 +47,10 @@ Construct and store implied volatility surfaces (strike × expiry → IV) for Ni
 
 - [ ] IV surface fitted for Nifty options chain (all active expiries)
 - [ ] Key metrics extracted: ATM IV, skew, term structure
+- [ ] Surface construction accepts forward-aware strike references without
+  shifting the ATM anchor
+- [ ] 25-delta skew reflects true 25-delta strikes rather than a fixed ±0.1
+  log-moneyness proxy
 - [ ] Historical surfaces stored and queryable by date
 - [ ] Surface dislocation residuals computed
 

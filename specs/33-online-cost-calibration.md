@@ -37,8 +37,13 @@ Continuously learn the **true cost of trading** each instrument at each time of 
   - Order size (lots + % of ADV)
   - Price progression: signal_price → order_price → fill_price
   - Quoted spread, fill latency, partial/rejected flags, expiry day flag
+  - Timezone-aware timestamps are normalized to IST before bucketing so UTC
+    broker/audit timestamps land in the correct intraday regime
 - Decay model: observations >60 trading days old receive exponentially
   decreasing weight (half-life = 20 trading days)
+- Outlier handling: rejected slippage outliers are not persisted into the
+  rolling observation store, and zero-dispersion histories use a small positive
+  MAD floor so absurd fills do not fail open
 - Conservative fallback defaults (when <10 observations per bucket):
   - NIFTY futures: spread 0.5, slippage 1.0, impact 3.0 bps
   - NIFTY options ATM: spread 3, slippage 5, impact 15 bps
@@ -163,8 +168,8 @@ Fields:
 ```
 On every fill (paper or live):
 1. Classify timestamp to TimeBucket:
-   - Check is_expiry_day flag first → EXPIRY_DAY_OVERRIDE
-   - Else: match IST time to bracket boundaries
+    - Check is_expiry_day flag first → EXPIRY_DAY_OVERRIDE
+   - Else: normalize aware timestamps to IST, then match IST time to bracket boundaries
 2. Compute derived fields:
    - actual_slippage_bps = (fill_price - order_price) / order_price * 10000
    - size_fraction = order_size_lots * lot_value / instrument_adv_inr
@@ -246,7 +251,9 @@ Transition automatically as observations accumulate:
 
 - [ ] Observations extracted from every fill (paper and live) with full price progression
 - [ ] Time bucket classification correct for all 8 IST time windows
+- [ ] UTC/aware timestamps are normalized to IST before bucket lookup
 - [ ] EWMA updates spread, slippage, latency, rejection, partial fill correctly
+- [ ] Rejected slippage outliers do not pollute stored history or future MAD windows
 - [ ] Impact regression (slippage vs order size) computed via weighted least squares
 - [ ] Decay model: observations >60 days old weighted by exp decay (half-life 20d)
 - [ ] Conservative fallback defaults returned when <10 observations

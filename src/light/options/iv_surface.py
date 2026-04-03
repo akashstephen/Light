@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from statistics import NormalDist
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -77,6 +78,8 @@ class SVIParams:
 
 _SVI_MAX_ITER = 200
 _SVI_TOL = 1e-8
+_NORMAL = NormalDist()
+_MIN_SURFACE_T = 1e-10
 
 
 def fit_svi(
@@ -209,10 +212,20 @@ def build_surface_slice(
     strikes: NDArray[np.float64],
     market_iv: NDArray[np.float64],
     t: float,
+    *,
+    forward: float | None = None,
+    risk_free_rate: float = 0.0,
+    dividend_yield: float = 0.0,
 ) -> IVSurfaceSlice:
     """Build a single-expiry IV surface slice with SVI fit."""
     # Log-moneyness
-    fwd = spot  # simplified: ignoring dividends for index options
+    fwd = _resolve_forward_price(
+        spot,
+        t,
+        forward=forward,
+        risk_free_rate=risk_free_rate,
+        dividend_yield=dividend_yield,
+    )
     log_k = np.log(strikes / fwd)
 
     # Fit SVI
@@ -250,12 +263,30 @@ def build_surface(
     """
     slices = []
     for item in chain:
+        forward_value = item.get("forward")
+        risk_free_rate = item.get("risk_free_rate")
+        dividend_yield = item.get("dividend_yield")
         s = build_surface_slice(
             expiry=item["expiry"],  # type: ignore[arg-type]
             spot=spot,
             strikes=item["strikes"],  # type: ignore[arg-type]
             market_iv=item["market_iv"],  # type: ignore[arg-type]
             t=item["t"],  # type: ignore[arg-type]
+            forward=(
+                float(forward_value)
+                if isinstance(forward_value, int | float)
+                else None
+            ),
+            risk_free_rate=(
+                float(risk_free_rate)
+                if isinstance(risk_free_rate, int | float)
+                else 0.0
+            ),
+            dividend_yield=(
+                float(dividend_yield)
+                if isinstance(dividend_yield, int | float)
+                else 0.0
+            ),
         )
         slices.append(s)
 
@@ -266,6 +297,48 @@ def build_surface(
 # ---------------------------------------------------------------------------
 # Metrics extraction
 # ---------------------------------------------------------------------------
+
+
+def _resolve_forward_price(
+    spot: float,
+    t: float,
+    *,
+    forward: float | None = None,
+    risk_free_rate: float = 0.0,
+    dividend_yield: float = 0.0,
+) -> float:
+    if forward is not None:
+        if forward <= 0:
+            raise ValueError("Forward price must be positive")
+        return float(forward)
+    return float(spot * math.exp((risk_free_rate - dividend_yield) * max(t, 0.0)))
+
+
+def _log_moneyness_for_delta(
+    svi_params: SVIParams,
+    t: float,
+    target_delta: float,
+    *,
+    is_put: bool,
+) -> float:
+    if not 0 < target_delta < 1:
+        raise ValueError("target_delta must be between 0 and 1")
+
+    t_safe = max(t, _MIN_SURFACE_T)
+    sqrt_t = math.sqrt(t_safe)
+    target_nd1 = 1.0 - target_delta if is_put else target_delta
+    d1_target = _NORMAL.inv_cdf(target_nd1)
+    sigma = float(svi_params.implied_vol(0.0, t_safe)[0])
+    log_moneyness = 0.0
+
+    for _ in range(12):
+        log_moneyness = 0.5 * sigma * sigma * t_safe - d1_target * sigma * sqrt_t
+        sigma_next = float(svi_params.implied_vol(log_moneyness, t_safe)[0])
+        if abs(sigma_next - sigma) < 1e-8:
+            break
+        sigma = sigma_next
+
+    return log_moneyness
 
 
 def extract_metrics(surface: IVSurface) -> SurfaceMetrics:
@@ -286,9 +359,11 @@ def extract_metrics(surface: IVSurface) -> SurfaceMetrics:
     # ATM IV: interpolate at log_k = 0
     atm_iv = float(near.svi_params.implied_vol(0.0, near.t)[0])
 
-    # 25-delta skew: approximate with +/- 0.1 log-moneyness
-    iv_otm_put = float(near.svi_params.implied_vol(-0.1, near.t)[0])
-    iv_otm_call = float(near.svi_params.implied_vol(0.1, near.t)[0])
+    # 25-delta skew: evaluate the surface at the actual 25-delta strikes.
+    put_k = _log_moneyness_for_delta(near.svi_params, near.t, 0.25, is_put=True)
+    call_k = _log_moneyness_for_delta(near.svi_params, near.t, 0.25, is_put=False)
+    iv_otm_put = float(near.svi_params.implied_vol(put_k, near.t)[0])
+    iv_otm_call = float(near.svi_params.implied_vol(call_k, near.t)[0])
     skew_25d = iv_otm_put - iv_otm_call
 
     # Term structure slope (if 2+ expiries)

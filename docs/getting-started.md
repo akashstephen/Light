@@ -183,8 +183,9 @@ automatically from `~/.config/light/breeze.env` (preferred) and then
 be the `Success.session_token` value returned by the Breeze `customerdetails`
 response. `BREEZE_API_SESSION` is the short-lived `API_Session` value from the
 login redirect URL and is supported as a fallback exchange token when you do
-not have the durable session token yet. To add credentials without pasting
-them into chat or committing them to the repo, run:
+not have the durable session token yet. Only one of those session fields is
+required. To add credentials without pasting them into chat or committing them
+to the repo, run:
 
 ```bash
 scripts/setup_breeze_credentials.sh

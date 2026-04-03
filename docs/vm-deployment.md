@@ -49,7 +49,8 @@ scripts/setup_breeze_credentials.sh
 ```
 
 This writes a `0600` env file to `~/.config/light/breeze.env` unless
-`BREEZE_ENV_FILE` points elsewhere.
+`BREEZE_ENV_FILE` points elsewhere. The script accepts either a durable
+`BREEZE_SESSION_TOKEN`, a short-lived `BREEZE_API_SESSION`, or both.
 
 Light resolves credentials in this order:
 
@@ -63,7 +64,7 @@ Required values:
 
 - `BREEZE_API_KEY`
 - `BREEZE_API_SECRET`
-- `BREEZE_SESSION_TOKEN` preferred, or fallback `BREEZE_API_SESSION`
+- at least one of `BREEZE_SESSION_TOKEN` or `BREEZE_API_SESSION`
 
 ## 4. Run the Phase 0 preflight
 

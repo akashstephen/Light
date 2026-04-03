@@ -77,7 +77,10 @@ scripts/setup_breeze_credentials.sh
 ```
 
 That writes a non-repo credential file with `0600` permissions so Breeze keys
-can be installed directly on the machine without being checked in.
+can be installed directly on the machine without being checked in. The script
+prompts for `BREEZE_API_KEY`, `BREEZE_API_SECRET`, and then lets you store
+either `BREEZE_SESSION_TOKEN`, `BREEZE_API_SESSION`, or both. Only one of the
+session fields is required.
 `BREEZE_SESSION_TOKEN` should be the `Success.session_token` value returned by
 the Breeze `customerdetails` HTTP response. That durable token is the preferred
 choice for unattended Light jobs. `BREEZE_API_SESSION` is the login redirect
@@ -266,7 +269,7 @@ default_slippage_bps = 0       # Zero slippage for determinism
 | `BREEZE_API_KEY` | ICICI Breeze API key, used by Breeze historical ingestion and live broker connectivity |
 | `BREEZE_API_SECRET` | ICICI Breeze API secret, used with session generation |
 | `BREEZE_SESSION_TOKEN` | ICICI Breeze `Success.session_token` from `customerdetails`; preferred for unattended jobs because Light can seed the SDK session directly |
-| `BREEZE_API_SESSION` | ICICI Breeze login redirect `API_Session`; Light can exchange it via `generate_session(...)`, but it is less durable than `BREEZE_SESSION_TOKEN` |
+| `BREEZE_API_SESSION` | ICICI Breeze login redirect `API_Session`; Light can exchange it via `generate_session(...)`, but it is less durable than `BREEZE_SESSION_TOKEN` and usually needs refreshing sooner |
 
 For VM-side historical collection, prefer `~/.config/light/breeze.env` for
 interactive or user-owned jobs, or a root-managed `/etc/light/breeze.env` for

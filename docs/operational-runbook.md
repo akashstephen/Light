@@ -60,7 +60,28 @@ Do not treat the VM as broker-ready until these succeed. A zero-record
 verification is now treated as a failure, so holiday/empty-contract runs no
 longer look healthy.
 
-## 4. Kill-switch procedures
+## 4. Shadow quote observation gate
+
+Before closing Phase 0, run a short market-hours quote observation window from
+the VM:
+
+```bash
+scripts/run_shadow_quote_observation.sh \
+  --symbol RELIANCE \
+  --duration-seconds 300 \
+  --poll-interval-seconds 15 \
+  --json
+```
+
+This command is intentionally polling-based. It does **not** claim websocket
+coverage; it proves that the VM can repeatedly fetch live quotes, seed the
+paper/shadow path, and persist quote-staleness evidence under `data/shadow/`
+and `data/audit/`.
+
+Do not advance if the report shows zero successful quotes, repeated quote
+failures, or repeated local stale episodes.
+
+## 5. Kill-switch procedures
 
 ### Dry-run in paper mode
 
@@ -116,7 +137,7 @@ After activation:
 - inspect the durable audit stream
 - keep the system halted until the root cause is understood
 
-## 5. Restart and recovery
+## 6. Restart and recovery
 
 After any crash or controlled restart:
 
@@ -125,7 +146,7 @@ After any crash or controlled restart:
 - re-run the broker auth-check if the process restart crossed market hours
 - verify reconciliation before any new order flow is allowed
 
-## 6. Reconciliation cadence
+## 7. Reconciliation cadence
 
 Minimum checks once broker-connected execution is active:
 
@@ -135,14 +156,14 @@ Minimum checks once broker-connected execution is active:
 
 Any mismatch pauses progression to the next rollout phase.
 
-## 7. Daily shutdown
+## 8. Daily shutdown
 
 - ensure broker-connected jobs are stopped cleanly
 - confirm audit files are flushed
 - confirm logs for the session were captured
 - write a daily note covering any mismatch, reject, or latency anomaly
 
-## 8. Escalation rule
+## 9. Escalation rule
 
 If you cannot explain a broker-truth mismatch quickly, do not scale capital or
 strategy count. Investigate first, document it, and only then resume.

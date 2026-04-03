@@ -19,6 +19,12 @@ from light.execution.shadow_executor import (
     ShadowOrderRecord,
     ShadowQuoteSnapshot,
 )
+from light.execution.shadow_observe import (
+    ShadowObservationReport,
+    ShadowObservationSymbolReport,
+    ShadowObservationTarget,
+    run_shadow_quote_observation,
+)
 
 __all__ = [
     "AuditLogger",
@@ -37,7 +43,11 @@ __all__ = [
     "RiskGateway",
     "ShadowComparisonResult",
     "ShadowExecutor",
+    "ShadowObservationReport",
+    "ShadowObservationSymbolReport",
+    "ShadowObservationTarget",
     "ShadowOrderRecord",
     "ShadowQuoteSnapshot",
     "StaleQuoteDetector",
+    "run_shadow_quote_observation",
 ]

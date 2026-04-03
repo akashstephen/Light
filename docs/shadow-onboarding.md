@@ -17,6 +17,7 @@ Do not start shadow onboarding until Phase 0 is complete:
 
 - VM preflight passes
 - Breeze auth-check succeeds
+- at least one clean market-hours `shadow-observe` report exists
 - audit/data/log paths are durable
 - kill-switch drill is documented and tested
 - the bhavcopy/bootstrap smoke test is complete
@@ -36,8 +37,25 @@ Do not start shadow onboarding until Phase 0 is complete:
 
 - confirm the VM remains preflight-clean
 - confirm credentials are still valid
+- run `scripts/run_shadow_quote_observation.sh --symbol RELIANCE --duration-seconds 300 --poll-interval-seconds 15 --json` if the VM or broker session was restarted since the last clean session
 - confirm the planned symbols and strategies for the day
 - confirm audit storage is available
+
+### Quote observation note
+
+The current operator command for quote freshness is:
+
+```bash
+scripts/run_shadow_quote_observation.sh \
+  --symbol RELIANCE \
+  --duration-seconds 300 \
+  --poll-interval-seconds 15 \
+  --json
+```
+
+It is deliberately polling-based, not websocket-based. Use it to collect
+quote freshness and local staleness evidence, and to prove that live quotes can
+still seed the paper/shadow path before strategy-level shadow calibration.
 
 ### 2. During the session
 

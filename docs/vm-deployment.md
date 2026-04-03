@@ -164,7 +164,27 @@ The verification CLI now fails when it ingests zero bars, even if a broader
 options scan was allowed to skip empty contracts. For options readiness, prefer
 targeting a known liquid contract instead of relying on the first listed strike.
 
-## 7. Kill-switch CLI for drills
+## 7. Run a short shadow quote observation
+
+Before closing Phase 0, capture a short market-hours quote observation window:
+
+```bash
+scripts/run_shadow_quote_observation.sh \
+  --symbol RELIANCE \
+  --duration-seconds 300 \
+  --poll-interval-seconds 15 \
+  --json
+```
+
+This command is intentionally polling-based. It does **not** use the current
+`subscribe_quotes()` placeholder; instead it proves that the VM can repeatedly
+fetch live quotes, seed the shadow path, and persist a JSON summary under
+`data/shadow/` while durable audit continues under `data/audit/`.
+
+Treat repeated local stale episodes, repeated quote failures, or zero
+successful quotes as a Phase 0 stop condition.
+
+## 8. Kill-switch CLI for drills
 
 For non-live operational drills, use the new top-level kill CLI in paper mode:
 
@@ -209,18 +229,19 @@ uv run --extra broker python -m light.kill trigger \
   --env-file /etc/light/breeze.env
 ```
 
-## 8. Phase 0 exit evidence
+## 9. Phase 0 exit evidence
 
 Do not treat the VM as ready until you have captured evidence for:
 
 - successful auth-check output
 - successful bootstrap smoke-verification output
 - preflight pass output
+- a persisted market-hours `shadow-observe` report from the VM
 - a persisted kill-switch drill in the durable audit path
 - successful bhavcopy/bootstrap smoke verification from the VM
 - documented restart/recovery procedure
 
-## 9. What comes after this
+## 10. What comes after this
 
 Once the VM is preflight-clean:
 

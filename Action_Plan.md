@@ -27,7 +27,7 @@ strategy is promoted beyond local simulation.
 - [x] Verify server clock, timezone, and market-session assumptions are correct for IST-sensitive workflows.
 - [x] Dry-run Breeze authentication and session creation from the VM.
 - [x] Prove quote connectivity from the VM during market hours.
-- [ ] Verify session renewal/reconnect behavior across a full trading session.
+- [ ] Capture a persisted market-hours `shadow-observe` run and verify quote polling/reconnect behavior is repeatable from the VM.
 - [x] Verify durable audit, logs, and data output paths on the VM are writable and persistent.
 - [x] Run the existing live bhavcopy/bootstrap verification from the VM/network context and clear the blocked item if it succeeds.
 - [x] Validate process bootstrap/restart behavior on the VM for the broker-connected services.
@@ -37,7 +37,7 @@ strategy is promoted beyond local simulation.
 ### Exit Criteria
 
 - [x] Breeze authentication and quote connectivity are stable from the VM.
-- [ ] Session renewal and reconnect behavior are understood and repeatable.
+- [ ] Quote polling, reconnect, and restart behavior are understood and repeatable from persisted VM evidence.
 - [x] VM write paths for audit/data/logs are confirmed durable.
 - [x] The bhavcopy/bootstrap verification is either completed or explicitly re-scoped with evidence.
 - [x] Operator runbooks exist for VM setup, shadow mode, and emergency shutdown.
@@ -51,7 +51,8 @@ strategy is promoted beyond local simulation.
 - [x] A non-live kill-switch drill persisted both trigger and deactivate audit events on the VM.
 - [x] Fresh-process broker auth-checks succeeded after the kill drill, proving restart/bootstrap recovery in practice.
 - [x] VM bhavcopy bootstrap succeeded for `2026-04-01` and `2026-04-02`, ingesting 5,095 rows into `data/phase0_bhavcopy_smoke_fix`.
-- [ ] The only remaining Phase 0 evidence gap is a longer-lived session renewal/websocket observation during shadow operation.
+- [x] An after-hours VM dry run of `scripts/run_shadow_quote_observation.sh` succeeded with 3/3 quote polls and persisted `data/shadow/shadow-quote-observe-20260403T111632Z.json`.
+- [ ] The only remaining Phase 0 evidence gap is a persisted market-hours `shadow-observe` run; the current readiness tool is polling-based rather than websocket-based.
 
 ## Phase 1 - Shadow Execution and Broker-Truth Calibration
 

@@ -6,4 +6,4 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$ROOT_DIR/scripts/_light_runtime.sh"
 
 load_breeze_env_file >/dev/null
-exec light_python "$ROOT_DIR" -m light.data.bootstrap_verification "$@"
+light_python "$ROOT_DIR" -m light.data.bootstrap_verification "$@"

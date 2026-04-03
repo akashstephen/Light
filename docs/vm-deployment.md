@@ -131,8 +131,8 @@ real-data sample from the VM.
 
 ```bash
 scripts/run_breeze_bootstrap_verification.sh equity \
-  --start 2026-04-01 \
-  --end 2026-04-01 \
+  --start 2026-04-02 \
+  --end 2026-04-02 \
   --symbol RELIANCE \
   --json
 ```
@@ -141,12 +141,13 @@ scripts/run_breeze_bootstrap_verification.sh equity \
 
 ```bash
 scripts/run_breeze_bootstrap_verification.sh options \
-  --start 2026-04-01 \
+  --start 2026-04-02 \
   --end 2026-04-02 \
   --underlying NIFTY \
-  --upcoming-expiries 1 \
+  --expiry 2026-04-07 \
+  --option-type CE \
+  --strike 20200 \
   --limit 1 \
-  --allow-empty-contracts \
   --json
 ```
 
@@ -158,6 +159,10 @@ bootstrap codepaths, but only for a tightly scoped sample so you can confirm:
 - clean canonical outputs are written
 - QC passes when enabled
 - errors are visible with a non-zero exit status
+
+The verification CLI now fails when it ingests zero bars, even if a broader
+options scan was allowed to skip empty contracts. For options readiness, prefer
+targeting a known liquid contract instead of relying on the first listed strike.
 
 ## 7. Kill-switch CLI for drills
 

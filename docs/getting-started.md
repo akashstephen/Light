@@ -230,9 +230,11 @@ resolution, and storage layout before widening the history range:
 scripts/run_breeze_options_job.sh \
   --underlying NIFTY \
   --master-file config/instruments/options_master.json \
-  --expiry <live-expiry> \
-  --limit 2 \
-  --start 2026-04-01 \
+  --expiry 2026-04-07 \
+  --option-type CE \
+  --strike 20200 \
+  --limit 1 \
+  --start 2026-04-02 \
   --end 2026-04-02 \
   --data-dir data \
   --skip-qc

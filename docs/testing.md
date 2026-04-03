@@ -54,13 +54,13 @@ Each module has a corresponding test file. Tests use **fake implementations** (n
 | `test_cost_engine.py` | `light.costs.engine` | 18 | Hand-calculated trade validations, STT side rules, exercise STT, GST on fees only |
 | `test_data_ingestion.py` | `light.data.ingester` | 35 | Bhavcopy parsing, options schema writes, QC checks, dedup, factor-backed adjusted reads |
 | `test_bootstrap_ohlcv.py` | `light.data.bootstrap_ohlcv` | 5 | Historical bootstrap orchestration, error aggregation, CLI failure signaling |
-| `test_bootstrap_verification.py` | `light.data.bootstrap_verification` | 5 | Breeze smoke verification orchestration, CLI reporting, bootstrap failure surfacing |
+| `test_bootstrap_verification.py` | `light.data.bootstrap_verification` | 7 | Breeze smoke verification orchestration, zero-record failure handling, CLI reporting |
 | `test_symbol_master.py` | `light.data.symbol_master` | 19 | ISIN lookup, corporate actions, historical names, supported factor building |
 | `test_icici_security_master.py` | `light.data.icici_security_master` | 3 | ICICI bootstrap parsing, filtering, metadata-preserving merges |
 | `test_icici_options_master.py` | `light.data.icici_options_master` | 4 | ICICI index-options bootstrap parsing and merge behavior |
 | `test_options_master.py` | `light.data.options_master` | 5 | Canonical option registry lookups, expiries, metadata, persistence |
 | `test_breeze_historical.py` | `light.data.breeze_historical` | 13 | Breeze credential loading, durable session seeding, env parsing, equity history ingestion |
-| `test_breeze_options_historical.py` | `light.data.breeze_options_historical` | 7 | Contract-specific Breeze options history normalization and writes |
+| `test_breeze_options_historical.py` | `light.data.breeze_options_historical` | 8 | Contract-specific Breeze options history normalization, strike filtering, and writes |
 | `test_universe_manager.py` | `light.data.universe_manager` | 24 | Point-in-time membership, change log replay, snapshot-derived PIT history |
 | `test_backtest_engine.py` | `light.backtest.engine` | 30 | No-lookahead, contract-aware options fills, expiry settlement, grouped short spreads |
 | `test_walk_forward.py` | `light.backtest.walk_forward` | 20 | Explicit fit/evaluate contract, embargoed windows, independent OOS selection, bootstrap CIs |

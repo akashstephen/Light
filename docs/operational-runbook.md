@@ -36,8 +36,8 @@ bootstrap smoke test:
 
 ```bash
 scripts/run_breeze_bootstrap_verification.sh equity \
-  --start 2026-04-01 \
-  --end 2026-04-01 \
+  --start 2026-04-02 \
+  --end 2026-04-02 \
   --symbol RELIANCE \
   --json
 ```
@@ -46,16 +46,19 @@ If options are part of the planned rollout, also verify one small chain sample:
 
 ```bash
 scripts/run_breeze_bootstrap_verification.sh options \
-  --start 2026-04-01 \
+  --start 2026-04-02 \
   --end 2026-04-02 \
   --underlying NIFTY \
-  --upcoming-expiries 1 \
+  --expiry 2026-04-07 \
+  --option-type CE \
+  --strike 20200 \
   --limit 1 \
-  --allow-empty-contracts \
   --json
 ```
 
-Do not treat the VM as broker-ready until these succeed.
+Do not treat the VM as broker-ready until these succeed. A zero-record
+verification is now treated as a failure, so holiday/empty-contract runs no
+longer look healthy.
 
 ## 4. Kill-switch procedures
 

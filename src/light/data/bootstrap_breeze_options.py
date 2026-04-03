@@ -49,6 +49,7 @@ def bootstrap_breeze_options_history(
     expiries: Sequence[date] | None = None,
     upcoming_expiries: int | None = None,
     option_types: Sequence[str] | None = None,
+    strikes: Sequence[float] | None = None,
     env_file: Path | str | None = None,
     limit: int | None = None,
     chunk_days: int = 365,
@@ -76,6 +77,7 @@ def bootstrap_breeze_options_history(
         expiries=expiries,
         upcoming_expiries=upcoming_expiries,
         option_types=option_types,
+        strikes=strikes,
         limit=limit,
         data_dir=data_dir,
         resume_existing=resume_existing,
@@ -177,6 +179,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Optional option type filter (repeatable)",
     )
     parser.add_argument(
+        "--strike",
+        action="append",
+        dest="strikes",
+        type=float,
+        help="Optional strike filter (repeatable)",
+    )
+    parser.add_argument(
         "--master-file",
         type=Path,
         default=Path(DEFAULT_OPTIONS_MASTER_FILE),
@@ -253,6 +262,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             expiries=args.expiries,
             upcoming_expiries=args.upcoming_expiries,
             option_types=args.option_types,
+            strikes=args.strikes,
             env_file=args.env_file,
             limit=args.limit,
             chunk_days=args.chunk_days,

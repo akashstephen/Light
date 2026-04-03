@@ -559,15 +559,19 @@ single live expiry:
 scripts/run_breeze_options_job.sh \
   --underlying NIFTY \
   --master-file config/instruments/options_master.json \
-  --expiry <live-expiry> \
-  --limit 2 \
-  --start 2026-04-01 \
+  --expiry 2026-04-07 \
+  --option-type CE \
+  --strike 20200 \
+  --limit 1 \
+  --start 2026-04-02 \
   --end 2026-04-02 \
   --data-dir data \
   --skip-qc
 ```
 
-After that works, widen the date range and remove the `--limit` cap.
+After that works, widen the date range and remove the `--limit` cap. For smoke
+verification, target a known liquid strike instead of relying on the first
+listed contract.
 
 For the larger historical backfill needed by local backtests, use the Nifty VM
 wrapper instead of hand-building the lower-level CLI each time:

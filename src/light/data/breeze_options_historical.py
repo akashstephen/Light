@@ -81,6 +81,7 @@ def resolve_breeze_option_plans(
     upcoming_expiries: int | None = None,
     expiry_reference_date: date | None = None,
     option_types: Sequence[str] | None = None,
+    strikes: Sequence[float] | None = None,
     limit: int | None = None,
     data_dir: Path | str = "data",
     resume_existing: bool = False,
@@ -97,6 +98,8 @@ def resolve_breeze_option_plans(
         raise ValueError("expiries and upcoming_expiries are mutually exclusive")
     if resume_overlap_days < 0:
         raise ValueError("resume_overlap_days must be non-negative")
+    if strikes is not None and any(strike <= 0 for strike in strikes):
+        raise ValueError("strikes must be positive")
 
     normalized_underlyings = [
         normalize_options_underlying(underlying) for underlying in underlyings if underlying.strip()
@@ -125,6 +128,7 @@ def resolve_breeze_option_plans(
         for normalized in (coerce_option_type(option_type) for option_type in option_types or ())
         if normalized is not None
     }
+    strike_filter = {float(strike) for strike in strikes or ()}
 
     plans: list[BreezeOptionPlan] = []
     seen: set[str] = set()
@@ -140,6 +144,8 @@ def resolve_breeze_option_plans(
             if expiry_filter and contract.expiry not in expiry_filter:
                 continue
             if option_type_filter and contract.option_type not in option_type_filter:
+                continue
+            if strike_filter and float(contract.strike) not in strike_filter:
                 continue
             effective_end = min(end, contract.expiry)
             if start > effective_end:

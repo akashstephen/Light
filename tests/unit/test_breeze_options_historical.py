@@ -215,6 +215,34 @@ class TestBreezeOptionsHistoricalIngester:
         assert plans[0].contract.option_type is OptionType.PE
         assert plans[0].contract.underlying == "NIFTY"
 
+    def test_resolve_plans_can_filter_by_strike(self, tmp_path: Path) -> None:
+        master_file = tmp_path / "options_master.json"
+        master = OptionsMaster(master_file)
+        for strike in (19800.0, 20200.0, 20600.0):
+            master.add_contract(
+                OptionContract(
+                    underlying="NIFTY",
+                    expiry=date(2025, 2, 27),
+                    strike=strike,
+                    option_type=OptionType.CE,
+                    lot_size=25,
+                )
+            )
+        master.save()
+
+        plans = resolve_breeze_option_plans(
+            start=date(2025, 2, 1),
+            end=date(2025, 2, 27),
+            underlyings=["NIFTY"],
+            master_file=master_file,
+            expiries=[date(2025, 2, 27)],
+            option_types=["CE"],
+            strikes=[20200.0],
+        )
+
+        assert len(plans) == 1
+        assert plans[0].contract.strike == 20200.0
+
     def test_resolve_plans_can_limit_to_upcoming_expiries(self, tmp_path: Path) -> None:
         master_file = tmp_path / "options_master.json"
         master = OptionsMaster(master_file)

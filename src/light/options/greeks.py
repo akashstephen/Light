@@ -354,6 +354,16 @@ def implied_volatility(
 # ---------------------------------------------------------------------------
 
 
+def _aggregate_portfolio_component(
+    values: NDArray[np.float64],
+    weights: NDArray[np.float64],
+) -> float:
+    weighted = np.where(weights == 0.0, 0.0, weights * values)
+    if not np.isfinite(weighted).any():
+        return float("nan")
+    return float(np.nansum(weighted))
+
+
 def portfolio_greeks(
     s: Sequence[float],
     k: Sequence[float],
@@ -403,9 +413,9 @@ def portfolio_greeks(
     weights = np.array(qty, dtype=np.float64) * lot_size
     return PortfolioGreeks(
         delta=float(np.sum(weights * g.delta)),
-        gamma=float(np.sum(weights * g.gamma)),
-        theta=float(np.sum(weights * g.theta)),
-        vega=float(np.sum(weights * g.vega)),
+        gamma=_aggregate_portfolio_component(g.gamma, weights),
+        theta=_aggregate_portfolio_component(g.theta, weights),
+        vega=_aggregate_portfolio_component(g.vega, weights),
         rho=float(np.sum(weights * g.rho)),
     )
 

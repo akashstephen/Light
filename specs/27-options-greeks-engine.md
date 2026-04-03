@@ -22,6 +22,9 @@ Compute options Greeks (delta, gamma, theta, vega, rho) for the full Nifty optio
 - Aggregate portfolio Greeks (position-weighted)
 - Gamma exposure (GEX) estimation from OI data
 - Performance target: <2 seconds for 10,000 contracts per day
+- Near-expiry portfolio handling: undefined gamma/theta/vega legs do not poison
+  mixed portfolios, but remain explicitly unknown when every active leg is
+  inside the near-expiry unreliability band
 
 ### Out of Scope (Deferred)
 - Exotic options pricing
@@ -47,6 +50,8 @@ Compute options Greeks (delta, gamma, theta, vega, rho) for the full Nifty optio
 - [ ] IV solver converges for >99% of liquid contracts
 - [ ] Performance: <2 seconds for 10,000 contracts (NumPy/Numba)
 - [ ] Portfolio aggregate Greeks computed correctly
+- [ ] Portfolio aggregate Greeks remain usable when only a subset of legs is in
+  the near-expiry NaN regime
 
 ## Architecture References
 

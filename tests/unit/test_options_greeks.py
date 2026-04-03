@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from light.options.greeks import (
+    _MIN_T_GREEKS,
     GreeksResult,
     PortfolioGreeks,
     bs_greeks,
@@ -347,6 +348,37 @@ class TestPortfolioGreeks:
                 qty=[1.0],
                 lot_size=0,
             )
+
+    def test_near_expiry_nan_components_do_not_nuke_portfolio_totals(self) -> None:
+        reference = bs_greeks(100.0, 100.0, 0.25, 0.05, 0.20, True)
+        pg = portfolio_greeks(
+            s=[100.0, 100.0],
+            k=[100.0, 100.0],
+            t=[0.25, _MIN_T_GREEKS / 10],
+            r=0.05,
+            sigma=[0.20, 0.20],
+            is_call=[True, True],
+            qty=[1.0, 1.0],
+            lot_size=1,
+        )
+        assert pg.gamma == pytest.approx(float(reference.gamma[0]))
+        assert pg.theta == pytest.approx(float(reference.theta[0]))
+        assert pg.vega == pytest.approx(float(reference.vega[0]))
+
+    def test_all_near_expiry_positions_keep_unknown_components_nan(self) -> None:
+        pg = portfolio_greeks(
+            s=[100.0, 100.0],
+            k=[100.0, 110.0],
+            t=[_MIN_T_GREEKS / 10, _MIN_T_GREEKS / 10],
+            r=0.05,
+            sigma=[0.20, 0.25],
+            is_call=[True, False],
+            qty=[1.0, 1.0],
+            lot_size=1,
+        )
+        assert math.isnan(pg.gamma)
+        assert math.isnan(pg.theta)
+        assert math.isnan(pg.vega)
 
 
 class TestGammaExposure:

@@ -71,8 +71,8 @@ class FillModel:
         half_spread = spread / 2.0
 
         # Participation-based partial fill
-        max_qty = int(bar_volume * self.max_participation_rate)
-        fill_ratio = min(1.0, max_qty / max(order_qty, 1))
+        max_qty = min(order_qty, int(bar_volume * self.max_participation_rate))
+        fill_ratio = max_qty / max(order_qty, 1)
 
         if limit_price is None:
             # Market order: fill at close +/- half spread
@@ -93,7 +93,7 @@ class FillModel:
             touched = bar_high >= limit_price
             fill_price = limit_price
 
-        if not touched:
+        if not touched or fill_ratio <= 0.0:
             return FillResult(filled=False, fill_price=0.0, slippage=0.0, partial_fill_ratio=0.0)
 
         # Slippage = distance from mid-price (bar_close) to fill price
@@ -183,6 +183,8 @@ class ReplayEngine:
 
                 if result.filled:
                     filled_qty = int(qty * result.partial_fill_ratio)
+                    if filled_qty <= 0:
+                        continue
                     if is_buy:
                         cash -= result.fill_price * filled_qty
                         position += filled_qty

@@ -22,6 +22,8 @@ High-fidelity simulator calibrated to NSE/BSE microstructure for stress-testing 
 - Scenario library: flash crash, liquidity drought, gap open, expiry-day squeeze
 - Integration with backtest engine for stress-test runs
 - Calibration from real market data (realized vol, jump frequency, spread patterns)
+- Liquidity-aware replay semantics: touched limit orders only fill when bar
+  participation implies a strictly positive executable quantity
 
 ### Out of Scope (Deferred)
 - Full L2 order book simulation
@@ -42,6 +44,7 @@ High-fidelity simulator calibrated to NSE/BSE microstructure for stress-testing 
 - [ ] Historical replay engine works with intraday bars
 - [ ] At least 3 synthetic scenarios implemented (flash crash, liquidity drought, gap open)
 - [ ] Fill model accounts for spread and partial fills
+- [ ] Zero-volume / zero-quantity touched limits never create phantom fills in replay results
 - [ ] Strategies can be stress-tested against scenario library
 
 ## Architecture References

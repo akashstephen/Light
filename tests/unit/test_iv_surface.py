@@ -17,6 +17,7 @@ from light.options.iv_surface import (
     IVSurfaceSlice,
     SurfaceMetrics,
     SVIParams,
+    _log_moneyness_for_delta,
     build_surface,
     build_surface_slice,
     detect_dislocations,
@@ -196,6 +197,23 @@ class TestBuildSurface:
         surface = build_surface(_TODAY, _SPOT, chain)
         assert surface.slices[0].expiry < surface.slices[1].expiry
 
+    def test_build_surface_accepts_forward_reference(self) -> None:
+        spot = 100.0
+        t = 0.25
+        forward = 120.0
+        log_k, iv = _make_smile(spot=forward, atm_iv=0.18, skew=-0.20, spread=0.2)
+        chain = [{
+            "expiry": _EXPIRY_FAR,
+            "strikes": forward * np.exp(log_k),
+            "market_iv": iv,
+            "t": t,
+            "forward": forward,
+        }]
+
+        surface = build_surface(_TODAY, spot, chain)
+        metrics = extract_metrics(surface)
+        assert abs(metrics.atm_iv - 0.18) < 0.03
+
 
 # ---------------------------------------------------------------------------
 # Metrics
@@ -230,6 +248,28 @@ class TestMetrics:
         surface = build_surface(_TODAY, _SPOT, chain)
         metrics = extract_metrics(surface)
         assert metrics.skew_25d > 0  # put IV > call IV → positive skew value
+
+    def test_skew_uses_true_25_delta_reference(self) -> None:
+        log_k, iv = _make_smile(atm_iv=0.18, skew=-0.05, spread=0.15)
+        chain = [{
+            "expiry": _EXPIRY_NEAR,
+            "strikes": _strikes_from_log_k(log_k),
+            "market_iv": iv,
+            "t": 3 / 365,
+        }]
+        surface = build_surface(_TODAY, _SPOT, chain)
+        near = surface.slices[0]
+        put_k = _log_moneyness_for_delta(near.svi_params, near.t, 0.25, is_put=True)
+        call_k = _log_moneyness_for_delta(near.svi_params, near.t, 0.25, is_put=False)
+        expected = float(
+            near.svi_params.implied_vol(put_k, near.t)[0]
+            - near.svi_params.implied_vol(call_k, near.t)[0]
+        )
+
+        metrics = extract_metrics(surface)
+        assert metrics.skew_25d == pytest.approx(expected)
+        assert abs(put_k) < 0.03
+        assert abs(call_k) < 0.03
 
     def test_term_structure_with_two_expiries(self) -> None:
         chain = []

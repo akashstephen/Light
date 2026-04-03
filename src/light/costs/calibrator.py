@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING
 
+from light.core.constants import IST
+
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
@@ -196,6 +198,9 @@ _BUCKET_BOUNDARIES: list[tuple[int, int, TimeBucket]] = [
     (915, 930, TimeBucket.CLOSE_AUCTION),       # 15:15-15:30
 ]
 
+_MAD_TO_SIGMA = 1.4826
+_MIN_SLIPPAGE_DISPERSION_BPS = 1.0
+
 
 def classify_time_bucket(
     timestamp: datetime, *, is_expiry_day: bool = False
@@ -203,11 +208,15 @@ def classify_time_bucket(
     """Classify a timestamp into a TimeBucket.
 
     Args:
-        timestamp: Timestamp to classify (should be in IST).
+        timestamp: Timestamp to classify. Aware timestamps are normalized to IST;
+            naive timestamps are assumed to already be in IST.
         is_expiry_day: If True, overrides to EXPIRY_DAY_OVERRIDE.
     """
     if is_expiry_day:
         return TimeBucket.EXPIRY_DAY_OVERRIDE
+
+    if timestamp.tzinfo is not None:
+        timestamp = timestamp.astimezone(IST)
 
     minutes = timestamp.hour * 60 + timestamp.minute
     for start, end, bucket in _BUCKET_BOUNDARIES:
@@ -252,7 +261,6 @@ class OnlineCostCalibrator:
 
         Called after every fill (paper or live).
         """
-        self._observations.append(obs)
         key = (obs.instrument, obs.time_bucket)
 
         model = self._models.get(key)
@@ -273,13 +281,21 @@ class OnlineCostCalibrator:
             if len(recent) >= 5:
                 med = statistics.median(recent)
                 mad = statistics.median([abs(x - med) for x in recent])
-                if mad > 0 and abs(actual_slippage - med) > 3 * 1.4826 * mad:
+                # Use a 1 bp dispersion floor so identical histories still reject
+                # absurd fills instead of failing open on MAD == 0.
+                sigma_robust = _MAD_TO_SIGMA * max(
+                    mad,
+                    _MIN_SLIPPAGE_DISPERSION_BPS,
+                )
+                if abs(actual_slippage - med) > 3 * sigma_robust:
                     logger.warning(
                         "Outlier slippage %.1f bps rejected for %s (MAD filter)",
                         actual_slippage,
                         obs.instrument,
                     )
                     return
+
+        self._observations.append(obs)
 
         if model.n_observations == 0:
             model.spread_bps = obs.quoted_spread_bps

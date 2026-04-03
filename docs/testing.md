@@ -2,7 +2,7 @@
 
 ## Overview
 
-Light has a comprehensive test suite with **1085 tests** across **51** test modules. Tests are organized into three categories: unit tests, acceptance tests, and integration tests.
+Light has a comprehensive test suite with **1119 tests** across **52** test modules. Tests are organized into three categories: unit tests, acceptance tests, and integration tests.
 
 ## Running Tests
 
@@ -56,10 +56,10 @@ Each module has a corresponding test file. Tests use **fake implementations** (n
 | `test_bootstrap_ohlcv.py` | `light.data.bootstrap_ohlcv` | 5 | Historical bootstrap orchestration, error aggregation, CLI failure signaling |
 | `test_symbol_master.py` | `light.data.symbol_master` | 19 | ISIN lookup, corporate actions, historical names, supported factor building |
 | `test_icici_security_master.py` | `light.data.icici_security_master` | 3 | ICICI bootstrap parsing, filtering, metadata-preserving merges |
-| `test_icici_options_master.py` | `light.data.icici_options_master` | 3 | ICICI index-options bootstrap parsing and merge behavior |
-| `test_options_master.py` | `light.data.options_master` | 4 | Canonical option registry lookups, expiries, metadata, persistence |
+| `test_icici_options_master.py` | `light.data.icici_options_master` | 4 | ICICI index-options bootstrap parsing and merge behavior |
+| `test_options_master.py` | `light.data.options_master` | 5 | Canonical option registry lookups, expiries, metadata, persistence |
 | `test_breeze_historical.py` | `light.data.breeze_historical` | 13 | Breeze credential loading, durable session seeding, env parsing, equity history ingestion |
-| `test_breeze_options_historical.py` | `light.data.breeze_options_historical` | 3 | Contract-specific Breeze options history normalization and writes |
+| `test_breeze_options_historical.py` | `light.data.breeze_options_historical` | 7 | Contract-specific Breeze options history normalization and writes |
 | `test_universe_manager.py` | `light.data.universe_manager` | 24 | Point-in-time membership, change log replay, snapshot-derived PIT history |
 | `test_backtest_engine.py` | `light.backtest.engine` | 30 | No-lookahead, contract-aware options fills, expiry settlement, grouped short spreads |
 | `test_walk_forward.py` | `light.backtest.walk_forward` | 20 | Explicit fit/evaluate contract, embargoed windows, independent OOS selection, bootstrap CIs |
@@ -69,11 +69,11 @@ Each module has a corresponding test file. Tests use **fake implementations** (n
 | `test_feature_store.py` | `light.research.feature_store` | 21 | Versioned caching, point-in-time compute boundaries, leakage prevention, Parquet I/O |
 | `test_postmortem.py` | `light.research.postmortem` | 16 | Trade analysis, metrics |
 | `test_dashboard_research.py` | `light.dashboard.research` | 12 | Rolling Sharpe, equity curves, monthly grid |
-| `test_execution_engine.py` | `light.execution.engine` | 31 | Signal→fill pipeline, durable audit emission, grouped fill recovery, broker-order snapshots |
+| `test_execution_engine.py` | `light.execution.engine` | 33 | Signal→fill pipeline, durable audit emission, grouped fill recovery, broker-order snapshots |
 | `test_order_manager.py` | `light.execution.order_manager` | 32 | State machine, idempotency, in-memory + durable audit log, defensive-copy isolation |
-| `test_position_tracker.py` | `light.execution.position_tracker` | 31 | Weighted-avg cost, grouped fill identity, flatten-all recovery, reconciliation |
-| `test_risk_gateway.py` | `light.execution.risk_gateway` | 35 | Pre-trade checks, block list, quote-backed market validation, option guardrails, fail-closed equity |
-| `test_breeze_adapter.py` | `light.execution.breeze_adapter`, `light.execution.paper_broker` | 27 | Rate limiter, durable session/auth fallback handling, quote-driven paper fills, partial fills, latency timestamps |
+| `test_position_tracker.py` | `light.execution.position_tracker` | 36 | Weighted-avg cost, grouped fill identity, flatten-all recovery, reconciliation |
+| `test_risk_gateway.py` | `light.execution.risk_gateway` | 40 | Pre-trade checks, block list, quote-backed market validation, option guardrails, fail-closed equity |
+| `test_breeze_adapter.py` | `light.execution.breeze_adapter`, `light.execution.paper_broker` | 29 | Rate limiter, durable session/auth fallback handling, quote-driven paper fills, partial fills, latency timestamps |
 | `test_live_ops.py` | `light.execution.live_ops` | 57 | GTT lifecycle truth, stale quotes, durable session recovery, calibration drift, paper-to-live gate |
 | `test_shadow_executor.py` | `light.execution.shadow_executor` | 4 | Live-seeded shadow quotes, predicted orders, broker comparison, cost-calibrator feed-through |
 | `test_multi_strategy.py` | `light.portfolio.multi_strategy` | 27 | Capital allocation, grouped option sleeves, signed Greeks aggregation, mark-to-market drawdown |
@@ -86,13 +86,13 @@ Each module has a corresponding test file. Tests use **fake implementations** (n
 | `test_observability.py` | `light.observability.metrics` | 29 | Counters, gauges, histograms, structured logging |
 | `test_audit_log.py` | `light.observability.audit` | 2 | Durable JSONL append/read order, order snapshot round-trips |
 | `test_intraday_pipeline.py` | `light.intraday.pipeline` | 44 | Bar aggregation, session tracking, contract-aware weekly options |
-| `test_options_greeks.py` | `light.options.greeks` | 25 | Black-Scholes validation, Greeks, IV solver |
-| `test_iv_surface.py` | `light.options.iv_surface` | 22 | Surface construction, SVI constraints, smile interpolation |
-| `test_digital_twin.py` | `light.simulation.digital_twin` | 31 | Market simulation, replay cost accounting |
+| `test_options_greeks.py` | `light.options.greeks` | 50 | Black-Scholes validation, IV solver, near-expiry NaN-safe portfolio aggregation |
+| `test_iv_surface.py` | `light.options.iv_surface` | 29 | Surface construction, SVI constraints, forward-aware normalization, true 25-delta skew |
+| `test_digital_twin.py` | `light.simulation.digital_twin` | 37 | Market simulation, replay cost accounting, zero-volume no-phantom-fill guards |
 | `test_discovery.py` | `light.research.discovery` | 46 | Hypothesis generators, priority ranking, durable trial ledger, DSR-aware immutable gates |
 | `test_genome_search.py` | `light.research.genome_search` | 46 | Genome schema, evolution, crossover, mutation, quarantine-aware trial logging |
 | `test_cemetery.py` | `light.research.cemetery` | 22 | Burial, resurrection scan, failure mining |
-| `test_cost_calibrator.py` | `light.costs.calibrator` | 21 | EWMA models, time buckets, decay |
+| `test_cost_calibrator.py` | `light.costs.calibrator` | 24 | EWMA models, IST time buckets, robust outlier rejection, decay |
 
 ### Acceptance Tests (`tests/acceptance/`)
 
@@ -107,7 +107,7 @@ Validates backtest engine invariants:
 - **Cost integration** — Costs reduce PnL correctly
 - **Momentum sanity** — Known signal produces expected trades
 
-#### Gate 3 — `test_paper_trading.py` (11 tests)
+#### Gate 3 — `test_paper_trading.py` (13 tests)
 
 Validates paper trading pipeline end-to-end:
 - ExecutionEngine + PaperBroker + OrderManager + PositionTracker + RiskGateway

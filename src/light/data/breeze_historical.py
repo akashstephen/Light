@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from light.core.errors import ConfigError, DataError, SymbolNotFoundError
+from light.data.icici_security_master import resolve_icici_equity_broker_code
 from light.data.ingester import DataIngester
 from light.data.symbol_master import SymbolMaster
 
@@ -40,6 +41,16 @@ SUPPORTED_BREEZE_EXCHANGES = frozenset({"NSE", "BSE"})
 SUPPORTED_BREEZE_PRODUCT_TYPE = "cash"
 DEFAULT_BREEZE_RATE_LIMIT_PER_MINUTE = 100
 DEFAULT_BREEZE_REQUEST_SLEEP_SECONDS = 0.75
+
+
+def _default_breeze_symbol_resolver(symbol: str, exchange_code: str) -> str:
+    normalized_symbol = symbol.strip().upper()
+    if exchange_code.upper() in SUPPORTED_BREEZE_EXCHANGES:
+        try:
+            return resolve_icici_equity_broker_code(normalized_symbol)
+        except DataError:
+            return normalized_symbol
+    return normalized_symbol
 
 
 @dataclass(frozen=True, slots=True)
@@ -314,6 +325,7 @@ class BreezeHistoricalIngester(DataIngester):
         breeze_client: Any = None,
         client_factory: Callable[[str], Any] | None = None,
         request_sleep_seconds: float = DEFAULT_BREEZE_REQUEST_SLEEP_SECONDS,
+        symbol_resolver: Callable[[str, str], str] | None = None,
     ) -> None:
         super().__init__(data_dir)
         if request_sleep_seconds < 0:
@@ -322,6 +334,7 @@ class BreezeHistoricalIngester(DataIngester):
         self._env_file = Path(env_file) if env_file is not None else None
         self._client = breeze_client
         self._client_factory = client_factory
+        self._symbol_resolver = symbol_resolver or _default_breeze_symbol_resolver
         self.request_sleep_seconds = request_sleep_seconds
         self.raw_breeze_dir = self.raw_dir / "breeze" / "ohlcv" / "equity"
         self.raw_breeze_dir.mkdir(parents=True, exist_ok=True)
@@ -368,7 +381,11 @@ class BreezeHistoricalIngester(DataIngester):
         raw_files: list[Path] = []
         errors: list[str] = []
         current_start = start
-        request_symbol = symbol.strip().upper()
+        canonical_symbol = symbol.strip().upper()
+        request_symbol = self._symbol_resolver(
+            canonical_symbol,
+            exchange_code.upper(),
+        ).strip().upper() or canonical_symbol
 
         while current_start <= end:
             current_end = min(
@@ -396,7 +413,7 @@ class BreezeHistoricalIngester(DataIngester):
 
             raw_files.append(
                 self._write_raw_chunk(
-                    symbol=request_symbol,
+                    symbol=canonical_symbol,
                     start=current_start,
                     end=current_end,
                     request_payload=request_payload,
@@ -417,7 +434,7 @@ class BreezeHistoricalIngester(DataIngester):
                 records.extend(
                     self._normalize_breeze_response(
                         response=response,
-                        requested_symbol=request_symbol,
+                        requested_symbol=canonical_symbol,
                     )
                 )
             except DataError as exc:
@@ -434,12 +451,12 @@ class BreezeHistoricalIngester(DataIngester):
             self._write_records(records)
         else:
             errors.append(
-                f"No historical data returned for {request_symbol} "
+                f"No historical data returned for {canonical_symbol} "
                 f"between {start.isoformat()} and {end.isoformat()}"
             )
 
         return BreezeHistoricalIngestionResult(
-            symbol=request_symbol,
+            symbol=canonical_symbol,
             start_date=start,
             end_date=end,
             records_ingested=len(records),
@@ -607,34 +624,40 @@ def _normalize_breeze_row(
 ) -> dict[str, Any]:
     timestamp = _require_str(row, "datetime", requested_symbol)
     bar_date = _parse_breeze_date(timestamp)
-    symbol = str(row.get("stock_code", requested_symbol)).upper()
-    close = _coerce_float(row.get("close"), field_name="close", symbol=symbol, timestamp=timestamp)
+    canonical_symbol = requested_symbol.upper()
+    source_symbol = str(row.get("stock_code", canonical_symbol)).upper()
+    close = _coerce_float(
+        row.get("close"),
+        field_name="close",
+        symbol=source_symbol,
+        timestamp=timestamp,
+    )
     return {
-        "symbol": symbol,
+        "symbol": canonical_symbol,
         "date": bar_date,
         "open": _coerce_float(
             row.get("open"),
             field_name="open",
-            symbol=symbol,
+            symbol=source_symbol,
             timestamp=timestamp,
         ),
         "high": _coerce_float(
             row.get("high"),
             field_name="high",
-            symbol=symbol,
+            symbol=source_symbol,
             timestamp=timestamp,
         ),
         "low": _coerce_float(
             row.get("low"),
             field_name="low",
-            symbol=symbol,
+            symbol=source_symbol,
             timestamp=timestamp,
         ),
         "close": close,
         "volume": _coerce_int(
             row.get("volume", 0),
             field_name="volume",
-            symbol=symbol,
+            symbol=source_symbol,
             timestamp=timestamp,
         ),
         "adjusted_close": close,

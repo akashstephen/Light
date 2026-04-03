@@ -12,9 +12,9 @@ import time
 from collections import deque
 from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from light.core.errors import BrokerConnectionError, BrokerError, OrderRejectedError
+from light.core.errors import BrokerConnectionError, BrokerError, DataError, OrderRejectedError
 from light.core.types import (
     BrokerOrder,
     BrokerPosition,
@@ -29,7 +29,34 @@ from light.core.types import (
     coerce_option_type,
 )
 from light.data.breeze_historical import configure_breeze_client
+from light.data.icici_security_master import (
+    resolve_icici_equity_broker_code,
+    resolve_icici_equity_symbol,
+)
 from light.observability.audit import AuditDomain, AuditEventType, DurableAuditLog
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+
+def _default_broker_symbol(symbol: str, exchange: str) -> str:
+    normalized_symbol = symbol.strip().upper()
+    if exchange.upper() in {Exchange.NSE.value, Exchange.BSE.value}:
+        try:
+            return resolve_icici_equity_broker_code(normalized_symbol)
+        except DataError:
+            return normalized_symbol
+    return normalized_symbol
+
+
+def _default_canonical_symbol(symbol: str, exchange: str) -> str:
+    normalized_symbol = symbol.strip().upper()
+    if exchange.upper() in {Exchange.NSE.value, Exchange.BSE.value}:
+        try:
+            return resolve_icici_equity_symbol(normalized_symbol)
+        except DataError:
+            return normalized_symbol
+    return normalized_symbol
 
 
 class RateLimiter:
@@ -151,12 +178,18 @@ class BreezeAdapter:
         audit_logger: AuditLogger | None = None,
         breeze_client: Any = None,
         durable_audit_log: DurableAuditLog | None = None,
+        symbol_resolver: Callable[[str, str], str] | None = None,
+        canonical_symbol_resolver: Callable[[str, str], str] | None = None,
     ) -> None:
         self.rate_limiter = rate_limiter or RateLimiter()
         self.audit = audit_logger or AuditLogger(durable_audit_log=durable_audit_log)
         self._client = breeze_client
         self._connected = False
         self._subscriptions: dict[str, Any] = {}
+        self._symbol_resolver = symbol_resolver or _default_broker_symbol
+        self._canonical_symbol_resolver = (
+            canonical_symbol_resolver or _default_canonical_symbol
+        )
         self.logger = logging.getLogger("light.breeze")
 
     def connect(self, credentials: dict[str, str]) -> bool:
@@ -200,7 +233,10 @@ class BreezeAdapter:
         self._ensure_connected()
         self.rate_limiter.acquire()
 
-        payload = self._order_to_breeze_params(order)
+        payload = self._order_to_breeze_params_with_resolver(
+            order,
+            symbol_resolver=self._symbol_resolver,
+        )
         self.audit.log_request("place_order", "POST", payload)
         start = time.monotonic()
 
@@ -260,20 +296,36 @@ class BreezeAdapter:
         try:
             response = self._client.get_portfolio_positions()
             latency = (time.monotonic() - start) * 1000
+            error = _extract_breeze_response_error(response)
+            if error is not None:
+                msg = f"Position query failed: {error}"
+                raise BrokerError(msg)
+            positions_payload = _extract_breeze_success_items(response)
             self.audit.log_response(
-                "get_positions", 200, {"count": len(response or [])}, latency
+                "get_positions",
+                _response_status_code(response),
+                {"count": len(positions_payload)},
+                latency,
             )
 
             positions: list[BrokerPosition] = []
-            for pos in response or []:
+            for pos in positions_payload:
                 option_type = coerce_option_type(
                     pos.get("option_type") or pos.get("right") or pos.get("right_type")
                 )
                 expiry = coerce_date(pos.get("expiry_date"))
+                exchange_code = str(pos.get("exchange_code", "NSE")).upper()
+                stock_code = str(pos.get("stock_code", ""))
+                resolved_symbol = stock_code
+                if option_type is None and expiry is None:
+                    resolved_symbol = self._canonical_symbol_resolver(
+                        stock_code,
+                        exchange_code,
+                    )
                 positions.append(
                     BrokerPosition(
-                        symbol=pos.get("stock_code", ""),
-                        exchange=Exchange(pos.get("exchange_code", "NSE")),
+                        symbol=resolved_symbol,
+                        exchange=Exchange(exchange_code),
                         product_type=self._parse_product_type(
                             pos.get("product_type"),
                             option_type=option_type,
@@ -286,9 +338,11 @@ class BreezeAdapter:
                         strike=_optional_float(pos.get("strike_price")),
                         option_type=option_type,
                         lot_size=_optional_int(pos.get("lot_size")) or 1,
-                    )
+                )
                 )
             return positions
+        except BrokerError:
+            raise
         except Exception as e:
             latency = (time.monotonic() - start) * 1000
             self.audit.log_response("get_positions", 500, {"error": str(e)}, latency)
@@ -306,12 +360,21 @@ class BreezeAdapter:
         try:
             response = self._client.get_order_detail(order_id=broker_order_id)
             latency = (time.monotonic() - start) * 1000
-            self.audit.log_response("get_order_status", 200, response or {}, latency)
+            self.audit.log_response(
+                "get_order_status",
+                _response_status_code(response),
+                response or {},
+                latency,
+            )
+            error = _extract_breeze_response_error(response)
+            if error is not None:
+                msg = f"Status query failed: {error}"
+                raise BrokerError(msg)
 
             result = BrokerOrder()
             result.broker_order_id = broker_order_id
-            if response and response.get("Success"):
-                detail = response["Success"]
+            detail = _extract_breeze_success_dict(response)
+            if detail is not None:
                 status_map = {
                     "Ordered": OrderStatus.PLACED,
                     "Executed": OrderStatus.FILLED,
@@ -324,6 +387,8 @@ class BreezeAdapter:
                 result.filled_quantity = int(detail.get("filled_quantity", 0))
                 result.avg_fill_price = float(detail.get("average_price", 0))
             return result
+        except BrokerError:
+            raise
         except Exception as e:
             latency = (time.monotonic() - start) * 1000
             self.audit.log_response("get_order_status", 500, {"error": str(e)}, latency)
@@ -340,10 +405,13 @@ class BreezeAdapter:
         self._ensure_connected()
         self.rate_limiter.acquire()
 
-        payload: dict[str, Any] = {"symbol": symbol, "exchange": exchange}
+        canonical_symbol = symbol.strip().upper()
+        request_exchange = exchange.upper()
+        request_symbol = canonical_symbol
+        payload: dict[str, Any] = {"symbol": canonical_symbol, "exchange": request_exchange}
         request_args: dict[str, Any] = {
-            "stock_code": symbol,
-            "exchange_code": exchange,
+            "stock_code": request_symbol,
+            "exchange_code": request_exchange,
         }
         if option_contract is not None:
             request_args.update(
@@ -359,6 +427,17 @@ class BreezeAdapter:
                 "strike": option_contract.strike,
                 "option_type": option_contract.option_type.value,
             }
+        else:
+            request_symbol = self._symbol_resolver(canonical_symbol, request_exchange)
+            request_args.update(
+                {
+                    "stock_code": request_symbol,
+                    "product_type": "cash",
+                    "right": "others",
+                    "strike_price": "0",
+                }
+            )
+            payload["broker_symbol"] = request_symbol
         self.audit.log_request("get_quote", "GET", payload)
         start = time.monotonic()
 
@@ -371,7 +450,11 @@ class BreezeAdapter:
             if error is not None:
                 msg = f"Quote request failed: {error}"
                 raise BrokerError(msg)
-            return response or {}
+            return _normalize_quote_response(
+                response=response,
+                requested_symbol=canonical_symbol,
+                requested_exchange=request_exchange,
+            )
         except BrokerError:
             raise
         except Exception as e:
@@ -406,6 +489,15 @@ class BreezeAdapter:
     @staticmethod
     def _order_to_breeze_params(order: BrokerOrder) -> dict[str, Any]:
         """Convert BrokerOrder to breeze-connect API params."""
+        return BreezeAdapter._order_to_breeze_params_with_resolver(order)
+
+    @staticmethod
+    def _order_to_breeze_params_with_resolver(
+        order: BrokerOrder,
+        *,
+        symbol_resolver: Callable[[str, str], str] | None = None,
+    ) -> dict[str, Any]:
+        """Convert BrokerOrder to breeze-connect API params."""
         side_map = {Side.BUY: "buy", Side.SELL: "sell"}
         type_map = {
             OrderType.MARKET: "market",
@@ -425,8 +517,12 @@ class BreezeAdapter:
         else:
             product = product_map.get(order.product_type, "cash")
 
+        request_symbol = order.symbol
+        if symbol_resolver is not None and order.option_type is None and order.expiry is None:
+            request_symbol = symbol_resolver(order.symbol, order.exchange.value)
+
         params: dict[str, Any] = {
-            "stock_code": order.symbol,
+            "stock_code": request_symbol,
             "exchange_code": order.exchange.value,
             "action": side_map.get(order.side, "buy"),
             "order_type": type_map.get(order.order_type, "market"),
@@ -487,6 +583,8 @@ def _response_status_code(response: Any) -> int:
 
 
 def _extract_breeze_response_error(response: Any) -> str | None:
+    if isinstance(response, list):
+        return None
     if not isinstance(response, dict):
         return f"Unexpected Breeze response type: {type(response).__name__}"
 
@@ -501,6 +599,95 @@ def _extract_breeze_response_error(response: Any) -> str | None:
     status = response.get("Status")
     if status not in (None, 200, "200") and not response.get("Success"):
         return f"Unexpected Breeze status: {status}"
+    return None
+
+
+def _extract_breeze_success_items(response: Any) -> list[dict[str, Any]]:
+    if isinstance(response, list):
+        return [item for item in response if isinstance(item, dict)]
+    if not isinstance(response, dict):
+        return []
+    success = response.get("Success")
+    if isinstance(success, list):
+        return [item for item in success if isinstance(item, dict)]
+    if isinstance(success, dict):
+        return [success]
+    return []
+
+
+def _extract_breeze_success_dict(response: Any) -> dict[str, Any] | None:
+    items = _extract_breeze_success_items(response)
+    if not items:
+        return None
+    return items[0]
+
+
+def _normalize_quote_response(
+    *,
+    response: Any,
+    requested_symbol: str,
+    requested_exchange: str,
+) -> dict[str, Any]:
+    if isinstance(response, dict) and "Success" not in response:
+        return _normalize_quote_row(
+            row=response,
+            requested_symbol=requested_symbol,
+            requested_exchange=requested_exchange,
+        )
+
+    rows = _extract_breeze_success_items(response)
+    if not rows:
+        msg = "Broker returned an empty quote payload"
+        raise BrokerError(msg)
+
+    selected_row = next(
+        (
+            row
+            for row in rows
+            if str(row.get("exchange_code", "")).upper() == requested_exchange
+        ),
+        rows[0],
+    )
+    return _normalize_quote_row(
+        row=selected_row,
+        requested_symbol=requested_symbol,
+        requested_exchange=requested_exchange,
+    )
+
+
+def _normalize_quote_row(
+    *,
+    row: dict[str, Any],
+    requested_symbol: str,
+    requested_exchange: str,
+) -> dict[str, Any]:
+    normalized = {
+        "symbol": requested_symbol,
+        "exchange": str(row.get("exchange_code", requested_exchange)).upper(),
+        "last": _optional_float(_first_present(row.get("last"), row.get("ltp"))),
+        "ltp": _optional_float(_first_present(row.get("ltp"), row.get("last"))),
+        "bid": _optional_float(
+            _first_present(row.get("bid"), row.get("best_bid_price"), row.get("bPrice"))
+        ),
+        "ask": _optional_float(
+            _first_present(row.get("ask"), row.get("best_offer_price"), row.get("sPrice"))
+        ),
+        "open": _optional_float(row.get("open")),
+        "high": _optional_float(row.get("high")),
+        "low": _optional_float(row.get("low")),
+        "close": _optional_float(_first_present(row.get("close"), row.get("previous_close"))),
+        "timestamp": _first_present(row.get("timestamp"), row.get("ltt")),
+    }
+    if normalized["last"] is None and normalized["bid"] is None and normalized["ask"] is None:
+        msg = "Broker returned an empty quote payload"
+        raise BrokerError(msg)
+    return normalized
+
+
+def _first_present(*values: Any) -> Any:
+    for value in values:
+        if value not in (None, ""):
+            return value
     return None
 
 

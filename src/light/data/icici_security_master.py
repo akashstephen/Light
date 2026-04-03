@@ -10,6 +10,7 @@ import logging
 import zipfile
 from dataclasses import dataclass
 from datetime import date, datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.error import HTTPError, URLError
@@ -172,6 +173,65 @@ class ICICISecurityMasterImporter:
         )
 
 
+def load_icici_equity_code_maps(
+    *,
+    url: str = DEFAULT_ICICI_SECURITY_MASTER_URL,
+    timeout_s: float = 30.0,
+    archive_path: Path | str | None = None,
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Load ICICI equity short-code mappings keyed by canonical NSE symbol."""
+
+    archive_key = str(Path(archive_path).expanduser()) if archive_path is not None else None
+    broker_by_symbol, symbol_by_broker = _cached_icici_equity_code_maps(
+        url=url,
+        timeout_s=timeout_s,
+        archive_path=archive_key,
+    )
+    return dict(broker_by_symbol), dict(symbol_by_broker)
+
+
+def resolve_icici_equity_broker_code(
+    symbol: str,
+    *,
+    url: str = DEFAULT_ICICI_SECURITY_MASTER_URL,
+    timeout_s: float = 30.0,
+    archive_path: Path | str | None = None,
+) -> str:
+    """Resolve a canonical NSE symbol into ICICI's short broker code."""
+
+    normalized_symbol = symbol.strip().upper()
+    if not normalized_symbol:
+        return normalized_symbol
+
+    broker_by_symbol, _ = load_icici_equity_code_maps(
+        url=url,
+        timeout_s=timeout_s,
+        archive_path=archive_path,
+    )
+    return broker_by_symbol.get(normalized_symbol, normalized_symbol)
+
+
+def resolve_icici_equity_symbol(
+    broker_code: str,
+    *,
+    url: str = DEFAULT_ICICI_SECURITY_MASTER_URL,
+    timeout_s: float = 30.0,
+    archive_path: Path | str | None = None,
+) -> str:
+    """Resolve an ICICI short broker code back into a canonical NSE symbol."""
+
+    normalized_code = broker_code.strip().upper()
+    if not normalized_code:
+        return normalized_code
+
+    _, symbol_by_broker = load_icici_equity_code_maps(
+        url=url,
+        timeout_s=timeout_s,
+        archive_path=archive_path,
+    )
+    return symbol_by_broker.get(normalized_code, normalized_code)
+
+
 def _parse_symbol_row(row: dict[str, str | None]) -> Symbol | None:
     series = _clean_field(row, "Series")
     if series not in _SUPPORTED_EQUITY_SERIES:
@@ -242,6 +302,55 @@ def _ordered_unique(values: Iterable[str]) -> tuple[str, ...]:
         seen.add(value)
         ordered.append(value)
     return tuple(ordered)
+
+
+@lru_cache(maxsize=8)
+def _cached_icici_equity_code_maps(
+    *,
+    url: str,
+    timeout_s: float,
+    archive_path: str | None,
+) -> tuple[dict[str, str], dict[str, str]]:
+    archive_bytes, _ = load_icici_security_master_archive(
+        url=url,
+        timeout_s=timeout_s,
+        archive_path=archive_path,
+    )
+    return _parse_icici_equity_code_maps(archive_bytes)
+
+
+def _parse_icici_equity_code_maps(archive_bytes: bytes) -> tuple[dict[str, str], dict[str, str]]:
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(archive_bytes))
+    except zipfile.BadZipFile as exc:
+        raise DataError("ICICI security master archive is not a valid ZIP file") from exc
+
+    broker_by_symbol: dict[str, str] = {}
+    symbol_by_broker: dict[str, str] = {}
+    with archive:
+        try:
+            member = archive.open(_NSE_SCRIP_MASTER_FILENAME)
+        except KeyError as exc:
+            raise DataError(
+                f"Archive does not contain required file {_NSE_SCRIP_MASTER_FILENAME!r}"
+            ) from exc
+
+        with member, io.TextIOWrapper(member, encoding="utf-8-sig", newline="") as text_stream:
+            reader = csv.DictReader(text_stream, skipinitialspace=True)
+            for row in reader:
+                series = _clean_field(row, "Series")
+                if series not in _SUPPORTED_EQUITY_SERIES:
+                    continue
+
+                broker_code = _clean_field(row, "ShortName").upper()
+                symbol = _clean_field(row, "ExchangeCode").upper()
+                if not broker_code or not symbol:
+                    continue
+
+                broker_by_symbol.setdefault(symbol, broker_code)
+                symbol_by_broker.setdefault(broker_code, symbol)
+
+    return broker_by_symbol, symbol_by_broker
 
 
 def _write_symbol_master(master_file: Path, symbols: Iterable[Symbol]) -> None:

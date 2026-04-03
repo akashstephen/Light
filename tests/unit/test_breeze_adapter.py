@@ -35,25 +35,10 @@ class FakeBreezeClient:
         self.api_key = api_key
         self.session_generated = False
         self.should_fail = False
+        self.last_order_kwargs: dict[str, Any] | None = None
         self.last_quotes_kwargs: dict[str, Any] | None = None
         self.quote_response: dict[str, Any] = {"last": 2500.0, "bid": 2499.0, "ask": 2501.0}
-
-    def generate_session(self, api_secret: str, session_token: str) -> None:
-        if self.should_fail:
-            msg = "Auth failed"
-            raise RuntimeError(msg)
-        self.session_generated = True
-
-    def place_order(self, **kwargs: Any) -> dict[str, Any]:
-        if self.should_fail:
-            return {"Error": "Order rejected"}
-        return {"Success": {"order_id": "12345"}}
-
-    def cancel_order(self, order_id: str) -> dict[str, Any]:
-        return {"Success": {"order_id": order_id, "status": "Cancelled"}}
-
-    def get_portfolio_positions(self) -> list[dict[str, Any]]:
-        return [
+        self.positions_response: Any = [
             {
                 "stock_code": "RELIANCE",
                 "exchange_code": "NSE",
@@ -64,16 +49,42 @@ class FakeBreezeClient:
                 "unrealised_profit": "5000.0",
             }
         ]
-
-    def get_order_detail(self, order_id: str) -> dict[str, Any]:
-        return {
+        self.order_detail_response: dict[str, Any] = {
             "Success": {
-                "order_id": order_id,
+                "order_id": "ORD-001",
                 "order_status": "Executed",
                 "filled_quantity": "100",
                 "average_price": "2500.0",
             }
         }
+
+    def generate_session(self, api_secret: str, session_token: str) -> None:
+        if self.should_fail:
+            msg = "Auth failed"
+            raise RuntimeError(msg)
+        self.session_generated = True
+
+    def place_order(self, **kwargs: Any) -> dict[str, Any]:
+        self.last_order_kwargs = kwargs
+        if self.should_fail:
+            return {"Error": "Order rejected"}
+        return {"Success": {"order_id": "12345"}}
+
+    def cancel_order(self, order_id: str) -> dict[str, Any]:
+        return {"Success": {"order_id": order_id, "status": "Cancelled"}}
+
+    def get_portfolio_positions(self) -> Any:
+        return self.positions_response
+
+    def get_order_detail(self, order_id: str) -> dict[str, Any]:
+        response = dict(self.order_detail_response)
+        success = response.get("Success")
+        if isinstance(success, dict):
+            response["Success"] = {
+                **success,
+                "order_id": order_id,
+            }
+        return response
 
     def get_quotes(self, **kwargs: Any) -> dict[str, Any]:
         self.last_quotes_kwargs = kwargs
@@ -88,10 +99,20 @@ def fake_client() -> FakeBreezeClient:
     return FakeBreezeClient()
 
 
+def _identity_symbol_resolver(symbol: str, exchange: str) -> str:
+    del exchange
+    return symbol
+
+
 @pytest.fixture()
 def adapter(fake_client: FakeBreezeClient, tmp_path: Any) -> BreezeAdapter:
     audit = AuditLogger(log_dir=tmp_path / "audit")
-    a = BreezeAdapter(breeze_client=fake_client, audit_logger=audit)
+    a = BreezeAdapter(
+        breeze_client=fake_client,
+        audit_logger=audit,
+        symbol_resolver=_identity_symbol_resolver,
+        canonical_symbol_resolver=_identity_symbol_resolver,
+    )
     a.connect({"api_key": "key", "api_secret": "secret", "session_token": "tok"})
     return a
 
@@ -115,7 +136,12 @@ def sample_order() -> BrokerOrder:
 class TestBreezeAdapterConnect:
     def test_connect_success(self, fake_client: FakeBreezeClient, tmp_path: Any) -> None:
         audit = AuditLogger(log_dir=tmp_path / "audit")
-        adapter = BreezeAdapter(breeze_client=fake_client, audit_logger=audit)
+        adapter = BreezeAdapter(
+            breeze_client=fake_client,
+            audit_logger=audit,
+            symbol_resolver=_identity_symbol_resolver,
+            canonical_symbol_resolver=_identity_symbol_resolver,
+        )
         result = adapter.connect({"api_key": "key", "api_secret": "secret", "session_token": "tok"})
         assert result is True
         assert adapter.is_connected
@@ -123,13 +149,23 @@ class TestBreezeAdapterConnect:
     def test_connect_failure_raises(self, fake_client: FakeBreezeClient, tmp_path: Any) -> None:
         fake_client.should_fail = True
         audit = AuditLogger(log_dir=tmp_path / "audit")
-        adapter = BreezeAdapter(breeze_client=fake_client, audit_logger=audit)
+        adapter = BreezeAdapter(
+            breeze_client=fake_client,
+            audit_logger=audit,
+            symbol_resolver=_identity_symbol_resolver,
+            canonical_symbol_resolver=_identity_symbol_resolver,
+        )
         with pytest.raises(BrokerConnectionError, match="Connection failed"):
             adapter.connect({"api_key": "key", "api_secret": "secret", "session_token": "tok"})
 
     def test_not_connected_raises(self, fake_client: FakeBreezeClient, tmp_path: Any) -> None:
         audit = AuditLogger(log_dir=tmp_path / "audit")
-        adapter = BreezeAdapter(breeze_client=fake_client, audit_logger=audit)
+        adapter = BreezeAdapter(
+            breeze_client=fake_client,
+            audit_logger=audit,
+            symbol_resolver=_identity_symbol_resolver,
+            canonical_symbol_resolver=_identity_symbol_resolver,
+        )
         with pytest.raises(BrokerConnectionError, match="Not connected"):
             adapter.place_order(BrokerOrder())
 
@@ -176,6 +212,72 @@ class TestBreezeAdapterQueries:
         assert quote["last"] == 2500.0
         assert quote["bid"] == 2499.0
 
+    def test_get_quote_normalizes_sdk_success_payload_and_resolves_broker_symbol(
+        self,
+        fake_client: FakeBreezeClient,
+        tmp_path: Any,
+    ) -> None:
+        fake_client.quote_response = {
+            "Status": 200,
+            "Error": None,
+            "Success": [
+                {
+                    "stock_code": "RELIND",
+                    "exchange_code": "NSE",
+                    "ltp": 1350.5,
+                    "best_bid_price": 1349.8,
+                    "best_offer_price": 1350.7,
+                    "open": 1357.0,
+                    "high": 1358.2,
+                    "low": 1328.0,
+                    "previous_close": 1369.2,
+                    "ltt": "02-Apr-2026 15:59:48",
+                },
+                {
+                    "stock_code": "RELIND",
+                    "exchange_code": "BSE",
+                    "ltp": 1350.8,
+                    "best_bid_price": 1350.0,
+                    "best_offer_price": 1351.0,
+                    "open": 1357.5,
+                    "high": 1357.7,
+                    "low": 1328.0,
+                    "previous_close": 1368.8,
+                    "ltt": "02-Apr-2026 16:00:02",
+                },
+            ],
+        }
+        audit = AuditLogger(log_dir=tmp_path / "audit")
+        adapter = BreezeAdapter(
+            breeze_client=fake_client,
+            audit_logger=audit,
+            symbol_resolver=lambda symbol, exchange: "RELIND",
+        )
+        adapter.connect({"api_key": "key", "api_secret": "secret", "session_token": "tok"})
+
+        quote = adapter.get_quote("RELIANCE", "NSE")
+
+        assert fake_client.last_quotes_kwargs == {
+            "stock_code": "RELIND",
+            "exchange_code": "NSE",
+            "product_type": "cash",
+            "right": "others",
+            "strike_price": "0",
+        }
+        assert quote == {
+            "symbol": "RELIANCE",
+            "exchange": "NSE",
+            "last": 1350.5,
+            "ltp": 1350.5,
+            "bid": 1349.8,
+            "ask": 1350.7,
+            "open": 1357.0,
+            "high": 1358.2,
+            "low": 1328.0,
+            "close": 1369.2,
+            "timestamp": "02-Apr-2026 15:59:48",
+        }
+
     def test_get_quote_raises_on_error_payload(
         self,
         fake_client: FakeBreezeClient,
@@ -187,11 +289,89 @@ class TestBreezeAdapterQueries:
             "Success": None,
         }
         audit = AuditLogger(log_dir=tmp_path / "audit")
-        adapter = BreezeAdapter(breeze_client=fake_client, audit_logger=audit)
+        adapter = BreezeAdapter(
+            breeze_client=fake_client,
+            audit_logger=audit,
+            symbol_resolver=_identity_symbol_resolver,
+            canonical_symbol_resolver=_identity_symbol_resolver,
+        )
         adapter.connect({"api_key": "key", "api_secret": "secret", "session_token": "tok"})
 
         with pytest.raises(BrokerError, match="Invalid User Details"):
             adapter.get_quote("RELIANCE", "NSE")
+
+    def test_get_positions_accepts_sdk_success_list_and_normalizes_symbols(
+        self,
+        fake_client: FakeBreezeClient,
+        tmp_path: Any,
+    ) -> None:
+        fake_client.positions_response = {
+            "Status": 200,
+            "Error": None,
+            "Success": [
+                {
+                    "stock_code": "RELIND",
+                    "exchange_code": "NSE",
+                    "product_type": "CNC",
+                    "quantity": "100",
+                    "average_price": "2500.0",
+                    "ltp": "2550.0",
+                    "unrealised_profit": "5000.0",
+                }
+            ],
+        }
+        audit = AuditLogger(log_dir=tmp_path / "audit")
+        adapter = BreezeAdapter(
+            breeze_client=fake_client,
+            audit_logger=audit,
+            canonical_symbol_resolver=lambda symbol, exchange: "RELIANCE",
+        )
+        adapter.connect({"api_key": "key", "api_secret": "secret", "session_token": "tok"})
+
+        positions = adapter.get_positions()
+
+        assert len(positions) == 1
+        assert positions[0].symbol == "RELIANCE"
+        assert positions[0].exchange == Exchange.NSE
+
+    def test_get_positions_preserves_derivative_underlyings(
+        self,
+        fake_client: FakeBreezeClient,
+        tmp_path: Any,
+    ) -> None:
+        fake_client.positions_response = {
+            "Status": 200,
+            "Error": None,
+            "Success": [
+                {
+                    "stock_code": "RELIND",
+                    "exchange_code": "NFO",
+                    "product_type": "options",
+                    "right": "Call",
+                    "expiry_date": "2026-04-30",
+                    "strike_price": "2500",
+                    "quantity": "50",
+                    "average_price": "101.5",
+                    "ltp": "125.0",
+                    "unrealised_profit": "1175.0",
+                }
+            ],
+        }
+        audit = AuditLogger(log_dir=tmp_path / "audit")
+        adapter = BreezeAdapter(
+            breeze_client=fake_client,
+            audit_logger=audit,
+            canonical_symbol_resolver=lambda symbol, exchange: "RELIANCE",
+        )
+        adapter.connect({"api_key": "key", "api_secret": "secret", "session_token": "tok"})
+
+        positions = adapter.get_positions()
+
+        assert len(positions) == 1
+        assert positions[0].symbol == "RELIND"
+        assert positions[0].exchange == Exchange.NFO
+        assert positions[0].product_type == ProductType.NRML
+        assert positions[0].option_type == OptionType.CE
 
 
 class TestBrokerAuthCheck:
@@ -210,6 +390,8 @@ class TestBrokerAuthCheck:
             adapter_factory=lambda: BreezeAdapter(
                 breeze_client=FakeBreezeClient(),
                 audit_logger=AuditLogger(log_dir=tmp_path / "audit"),
+                symbol_resolver=_identity_symbol_resolver,
+                canonical_symbol_resolver=_identity_symbol_resolver,
             ),
         )
 
@@ -244,6 +426,8 @@ class TestBrokerAuthCheck:
                 adapter_factory=lambda: BreezeAdapter(
                     breeze_client=client,
                     audit_logger=AuditLogger(log_dir=tmp_path / "audit"),
+                    symbol_resolver=_identity_symbol_resolver,
+                    canonical_symbol_resolver=_identity_symbol_resolver,
                 ),
             )
 
@@ -325,6 +509,25 @@ class TestBreezeAdapterParams:
         assert params["quantity"] == "50"
         assert params["price"] == "1500.0"
         assert params["stoploss"] == "1480.0"
+
+    def test_order_to_breeze_params_uses_symbol_resolver_for_cash_equities(self) -> None:
+        order = BrokerOrder(
+            symbol="RELIANCE",
+            exchange=Exchange.NSE,
+            side=Side.BUY,
+            order_type=OrderType.LIMIT,
+            product_type=ProductType.CNC,
+            quantity=10,
+            limit_price=2500.0,
+        )
+
+        params = BreezeAdapter._order_to_breeze_params_with_resolver(
+            order,
+            symbol_resolver=lambda symbol, exchange: "RELIND",
+        )
+
+        assert params["stock_code"] == "RELIND"
+        assert params["exchange_code"] == "NSE"
 
     def test_option_order_to_breeze_params(self) -> None:
         order = BrokerOrder(

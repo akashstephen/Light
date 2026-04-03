@@ -78,6 +78,11 @@ def _make_history_response(
     }
 
 
+def _identity_symbol_resolver(symbol: str, exchange: str) -> str:
+    del exchange
+    return symbol
+
+
 class TestLoadBreezeCredentials:
     def test_reads_credentials_from_env_file_and_env(self, tmp_path: Path) -> None:
         env_file = tmp_path / "breeze.env"
@@ -265,6 +270,7 @@ class TestBreezeHistoricalIngester:
             tmp_path,
             breeze_client=client,
             request_sleep_seconds=0.0,
+            symbol_resolver=_identity_symbol_resolver,
         )
 
         result = ingester.ingest_symbol_history(
@@ -320,6 +326,7 @@ class TestBreezeHistoricalIngester:
             tmp_path,
             breeze_client=client,
             request_sleep_seconds=0.0,
+            symbol_resolver=_identity_symbol_resolver,
         )
 
         result = ingester.ingest_symbol_history(
@@ -332,6 +339,51 @@ class TestBreezeHistoricalIngester:
         assert result.success
         assert (tmp_path / "clean" / "ohlcv" / "equity" / "2024.parquet").exists()
         assert (tmp_path / "clean" / "ohlcv" / "equity" / "2025.parquet").exists()
+
+    def test_resolves_icici_short_code_but_keeps_canonical_symbol(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        client = FakeBreezeClient(
+            {
+                (
+                    "RELIND",
+                    "2025-03-03T00:00:00.000Z",
+                    "2025-03-03T23:59:59.000Z",
+                ): _make_history_response(
+                    "RELIND",
+                    [
+                        {
+                            "datetime": "2025-03-03 00:00:00",
+                            "open": 2500.0,
+                            "high": 2525.0,
+                            "low": 2490.0,
+                            "close": 2510.0,
+                            "volume": 5_000_000,
+                        }
+                    ],
+                ),
+            }
+        )
+        ingester = BreezeHistoricalIngester(
+            tmp_path,
+            breeze_client=client,
+            request_sleep_seconds=0.0,
+            symbol_resolver=lambda symbol, exchange: "RELIND",
+        )
+
+        result = ingester.ingest_symbol_history(
+            "RELIANCE",
+            date(2025, 3, 3),
+            date(2025, 3, 3),
+            chunk_days=10,
+        )
+
+        assert result.success
+        assert result.symbol == "RELIANCE"
+        assert client.requests[0]["stock_code"] == "RELIND"
+        df = pd.read_parquet(tmp_path / "clean" / "ohlcv" / "equity" / "2025.parquet")
+        assert df["symbol"].tolist() == ["RELIANCE"]
 
     def test_collects_broker_errors_per_symbol(self, tmp_path: Path) -> None:
         client = FakeBreezeClient(
@@ -351,6 +403,7 @@ class TestBreezeHistoricalIngester:
             tmp_path,
             breeze_client=client,
             request_sleep_seconds=0.0,
+            symbol_resolver=_identity_symbol_resolver,
         )
 
         result = ingester.ingest_symbol_history(
@@ -433,6 +486,7 @@ class TestBootstrapBreezeOHLCVHistory:
             tmp_path,
             breeze_client=client,
             request_sleep_seconds=0.0,
+            symbol_resolver=_identity_symbol_resolver,
         )
 
         report = bootstrap_breeze_ohlcv_history(

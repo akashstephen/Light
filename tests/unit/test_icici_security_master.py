@@ -9,7 +9,12 @@ from datetime import date
 from typing import TYPE_CHECKING
 
 from light.core.types import Symbol
-from light.data.icici_security_master import ICICISecurityMasterImporter
+from light.data.icici_security_master import (
+    ICICISecurityMasterImporter,
+    load_icici_equity_code_maps,
+    resolve_icici_equity_broker_code,
+    resolve_icici_equity_symbol,
+)
 from light.data.symbol_master import SymbolMaster
 
 if TYPE_CHECKING:
@@ -191,3 +196,43 @@ class TestBootstrapMaster:
         assert reloaded.lookup("HDFC").isin == "INE040A01034"
         assert reloaded.lookup("OLDSTOCK").isin == "INE999Z01010"
         assert reloaded.lookup("RELIANCE").isin == "INE002A01018"
+
+
+class TestICICIEquityCodeMaps:
+    def test_loads_short_name_to_exchange_code_mapping(self, tmp_path: Path) -> None:
+        archive = _write_icici_archive(
+            tmp_path / "SecurityMaster.zip",
+            [
+                {
+                    "Token": "47",
+                    "ShortName": "RELIND",
+                    "Series": "EQ",
+                    "CompanyName": "RELIANCE INDUSTRIES",
+                    "DateOfListing": "",
+                    "DateOfDeListing": "",
+                    "ISINCode": "INE002A01018",
+                    "ExchangeCode": "RELIANCE",
+                },
+                {
+                    "Token": "48",
+                    "ShortName": "INFTEC",
+                    "Series": "EQ",
+                    "CompanyName": "INFOSYS LIMITED",
+                    "DateOfListing": "",
+                    "DateOfDeListing": "",
+                    "ISINCode": "INE009A01021",
+                    "ExchangeCode": "INFY",
+                },
+            ],
+        )
+
+        broker_by_symbol, symbol_by_broker = load_icici_equity_code_maps(
+            archive_path=archive
+        )
+
+        assert broker_by_symbol["RELIANCE"] == "RELIND"
+        assert broker_by_symbol["INFY"] == "INFTEC"
+        assert symbol_by_broker["RELIND"] == "RELIANCE"
+        assert symbol_by_broker["INFTEC"] == "INFY"
+        assert resolve_icici_equity_broker_code("RELIANCE", archive_path=archive) == "RELIND"
+        assert resolve_icici_equity_symbol("RELIND", archive_path=archive) == "RELIANCE"

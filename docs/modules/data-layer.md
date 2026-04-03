@@ -297,6 +297,10 @@ This is intended for environments where historical data access must originate fr
 a Breeze-whitelisted host, but the downstream research workflow should stay
 provider-agnostic.
 
+For NSE/BSE cash equities, the ingester resolves Light's canonical NSE symbol to
+ICICI's broker `ShortName` before making the API request, but it preserves the
+canonical symbol in raw-audit paths and normalized Parquet output.
+
 ### Supported Scope
 
 - Interval: `1day`

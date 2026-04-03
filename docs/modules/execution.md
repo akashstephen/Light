@@ -668,8 +668,15 @@ BreezeAdapter(
     audit_logger: AuditLogger | None = None,
     breeze_client: Any = None,       # inject mock for testing
     durable_audit_log: DurableAuditLog | None = None,
+    symbol_resolver: Callable[[str, str], str] | None = None,
+    canonical_symbol_resolver: Callable[[str, str], str] | None = None,
 )
 ```
+
+For NSE/BSE cash equities, the default resolvers translate Light's canonical NSE
+symbols (for example `RELIANCE`) into ICICI's broker `ShortName` codes (for
+example `RELIND`) on the way out, then map broker payloads back to canonical
+symbols on the way back in.
 
 ### Public Methods
 
@@ -694,7 +701,8 @@ failure.
 Submit an order to Breeze.
 
 1. Acquire rate-limiter slot.
-2. Convert order via `_order_to_breeze_params()`.
+2. Convert order via the Breeze parameter mapper, resolving cash-equity symbols
+   to ICICI broker codes when needed.
 3. Call `client.place_order(**params)`.
 4. On success: set `broker_order_id`, `status = PLACED`.
 5. On failure: set `status = REJECTED`, raise `OrderRejectedError`.
@@ -729,6 +737,10 @@ Also populates `filled_quantity` and `avg_fill_price`.
 #### `get_quote(symbol: str, exchange: str) -> dict[str, Any]`
 
 Latest quote from Breeze (`client.get_quotes()`).
+
+For cash equities, Light sends the broker `ShortName` in `stock_code`, then
+normalizes the SDK's real `{"Success": [...]}` quote payload back into a
+canonical Light quote dict for the requested exchange.
 
 #### `subscribe_quotes(symbols: list[str], callback: Any) -> None`
 

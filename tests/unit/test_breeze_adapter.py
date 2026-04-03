@@ -10,7 +10,7 @@ import pytest
 
 import light.execution.__main__ as execution_cli
 import light.execution.broker_check as broker_check
-from light.core.errors import BrokerConnectionError, ConfigError, OrderRejectedError
+from light.core.errors import BrokerConnectionError, BrokerError, ConfigError, OrderRejectedError
 from light.core.types import (
     BrokerOrder,
     Exchange,
@@ -36,6 +36,7 @@ class FakeBreezeClient:
         self.session_generated = False
         self.should_fail = False
         self.last_quotes_kwargs: dict[str, Any] | None = None
+        self.quote_response: dict[str, Any] = {"last": 2500.0, "bid": 2499.0, "ask": 2501.0}
 
     def generate_session(self, api_secret: str, session_token: str) -> None:
         if self.should_fail:
@@ -76,7 +77,7 @@ class FakeBreezeClient:
 
     def get_quotes(self, **kwargs: Any) -> dict[str, Any]:
         self.last_quotes_kwargs = kwargs
-        return {"last": 2500.0, "bid": 2499.0, "ask": 2501.0}
+        return self.quote_response
 
 
 # ── Fixtures ────────────────────────────────────────────────────────────────
@@ -175,6 +176,23 @@ class TestBreezeAdapterQueries:
         assert quote["last"] == 2500.0
         assert quote["bid"] == 2499.0
 
+    def test_get_quote_raises_on_error_payload(
+        self,
+        fake_client: FakeBreezeClient,
+        tmp_path: Any,
+    ) -> None:
+        fake_client.quote_response = {
+            "Status": 500,
+            "Error": "Invalid User Details",
+            "Success": None,
+        }
+        audit = AuditLogger(log_dir=tmp_path / "audit")
+        adapter = BreezeAdapter(breeze_client=fake_client, audit_logger=audit)
+        adapter.connect({"api_key": "key", "api_secret": "secret", "session_token": "tok"})
+
+        with pytest.raises(BrokerError, match="Invalid User Details"):
+            adapter.get_quote("RELIANCE", "NSE")
+
 
 class TestBrokerAuthCheck:
     def test_run_broker_auth_check_reports_connection_and_quote(
@@ -203,6 +221,31 @@ class TestBrokerAuthCheck:
         assert report.connect_latency_ms >= 0
         assert report.quote_latency_ms >= 0
         assert report.quote_snapshot["last"] == 2500.0
+
+    def test_run_broker_auth_check_raises_on_error_quote_payload(
+        self,
+        tmp_path: Any,
+    ) -> None:
+        env = {
+            "BREEZE_API_KEY": "key",
+            "BREEZE_API_SECRET": "secret",
+            "BREEZE_SESSION_TOKEN": "tok",
+        }
+        client = FakeBreezeClient()
+        client.quote_response = {
+            "Status": 500,
+            "Error": "Invalid User Details",
+            "Success": None,
+        }
+
+        with pytest.raises(BrokerError, match="Invalid User Details"):
+            broker_check.run_broker_auth_check(
+                environ=env,
+                adapter_factory=lambda: BreezeAdapter(
+                    breeze_client=client,
+                    audit_logger=AuditLogger(log_dir=tmp_path / "audit"),
+                ),
+            )
 
     def test_main_prints_json_report_on_success(
         self,

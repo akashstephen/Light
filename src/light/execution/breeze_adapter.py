@@ -365,8 +365,15 @@ class BreezeAdapter:
         try:
             response = self._client.get_quotes(**request_args)
             latency = (time.monotonic() - start) * 1000
-            self.audit.log_response("get_quote", 200, response or {}, latency)
+            status_code = _response_status_code(response)
+            self.audit.log_response("get_quote", status_code, response or {}, latency)
+            error = _extract_breeze_response_error(response)
+            if error is not None:
+                msg = f"Quote request failed: {error}"
+                raise BrokerError(msg)
             return response or {}
+        except BrokerError:
+            raise
         except Exception as e:
             latency = (time.monotonic() - start) * 1000
             self.audit.log_response("get_quote", 500, {"error": str(e)}, latency)
@@ -467,6 +474,34 @@ class BreezeAdapter:
         if option_type is not None:
             return ProductType.NRML
         return ProductType.CNC
+
+
+def _response_status_code(response: Any) -> int:
+    if isinstance(response, dict):
+        status = response.get("Status")
+        if isinstance(status, int):
+            return status
+        if isinstance(status, str) and status.isdigit():
+            return int(status)
+    return 200
+
+
+def _extract_breeze_response_error(response: Any) -> str | None:
+    if not isinstance(response, dict):
+        return f"Unexpected Breeze response type: {type(response).__name__}"
+
+    error = response.get("Error")
+    if isinstance(error, str):
+        normalized = error.strip().lower()
+        if normalized not in {"", "none", "null"}:
+            return error
+    elif error:
+        return str(error)
+
+    status = response.get("Status")
+    if status not in (None, 200, "200") and not response.get("Success"):
+        return f"Unexpected Breeze status: {status}"
+    return None
 
 
 def _optional_float(value: Any) -> float | None:

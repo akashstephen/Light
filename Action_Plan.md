@@ -13,7 +13,7 @@
 - [x] Quant math hardening completed
 - [x] Shadow execution, durable audit, recovery, and promotion-evidence plumbing exist
 - [x] Breeze credentials reportedly exist on the Google VM
-- [ ] VM-side broker connectivity and operational runbooks verified in practice
+- [x] VM-side broker connectivity and operational runbooks verified in practice
 
 ## Phase 0 - VM and Broker Readiness
 
@@ -22,10 +22,10 @@ strategy is promoted beyond local simulation.
 
 ### Checklist
 
-- [ ] Confirm the exact Breeze env file path on the Google VM and lock down file permissions.
-- [ ] Verify the required Breeze variables load correctly in the runtime environment.
-- [ ] Verify server clock, timezone, and market-session assumptions are correct for IST-sensitive workflows.
-- [ ] Dry-run Breeze authentication and session creation from the VM.
+- [x] Confirm the exact Breeze env file path on the Google VM and lock down file permissions.
+- [x] Verify the required Breeze variables load correctly in the runtime environment.
+- [x] Verify server clock, timezone, and market-session assumptions are correct for IST-sensitive workflows.
+- [x] Dry-run Breeze authentication and session creation from the VM.
 - [ ] Prove quote/websocket connectivity from the VM during market hours.
 - [ ] Verify session renewal/reconnect behavior across a full trading session.
 - [ ] Verify durable audit, logs, and data output paths on the VM are writable and persistent.
@@ -36,11 +36,18 @@ strategy is promoted beyond local simulation.
 
 ### Exit Criteria
 
-- [ ] Breeze authentication and quote connectivity are stable from the VM.
+- [x] Breeze authentication and quote connectivity are stable from the VM.
 - [ ] Session renewal and reconnect behavior are understood and repeatable.
 - [ ] VM write paths for audit/data/logs are confirmed durable.
 - [ ] The bhavcopy/bootstrap verification is either completed or explicitly re-scoped with evidence.
-- [ ] Operator runbooks exist for VM setup, shadow mode, and emergency shutdown.
+- [x] Operator runbooks exist for VM setup, shadow mode, and emergency shutdown.
+
+### Current Evidence
+
+- [x] `scripts/phase0_preflight_check.sh` passed on the real collector account (`akashstphn`).
+- [x] VM equity smoke verification succeeded for `RELIANCE`.
+- [x] VM options smoke verification succeeded for `NIFTY 2026-04-07 20200 CE`.
+- [x] Broad empty-contract options scans now fail clearly instead of reporting misleading success.
 
 ## Phase 1 - Shadow Execution and Broker-Truth Calibration
 

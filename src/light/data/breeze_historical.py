@@ -76,22 +76,7 @@ def load_breeze_credentials(
 
     merged: dict[str, str] = {}
     source_env = environ or os.environ
-    file_path: Path | None = None
-    if env_file is not None:
-        file_path = Path(env_file).expanduser()
-    else:
-        env_file_override = source_env.get("BREEZE_ENV_FILE", "").strip()
-        if env_file_override:
-            file_path = Path(env_file_override).expanduser()
-        else:
-            for candidate in (
-                DEFAULT_BREEZE_USER_ENV_FILE,
-                DEFAULT_BREEZE_ENV_FILE,
-            ):
-                expanded_candidate = candidate.expanduser()
-                if expanded_candidate.exists():
-                    file_path = expanded_candidate
-                    break
+    file_path = resolve_breeze_env_file(env_file=env_file, environ=source_env)
 
     if file_path is not None:
         merged.update(_parse_env_file(file_path))
@@ -121,6 +106,31 @@ def load_breeze_credentials(
         "session_token": session_token,
         "api_session": api_session,
     }
+
+
+def resolve_breeze_env_file(
+    *,
+    env_file: Path | str | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> Path | None:
+    """Resolve the Breeze env file path from explicit args, env var, or defaults."""
+
+    source_env = environ or os.environ
+    if env_file is not None:
+        return Path(env_file).expanduser()
+
+    env_file_override = source_env.get("BREEZE_ENV_FILE", "").strip()
+    if env_file_override:
+        return Path(env_file_override).expanduser()
+
+    for candidate in (
+        DEFAULT_BREEZE_USER_ENV_FILE,
+        DEFAULT_BREEZE_ENV_FILE,
+    ):
+        expanded_candidate = candidate.expanduser()
+        if expanded_candidate.exists():
+            return expanded_candidate
+    return None
 
 
 def configure_breeze_client(

@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+import light.kill as kill_cli
 from light.core.config import RiskConfig
 from light.core.errors import BrokerError
 from light.core.types import (
@@ -264,6 +265,134 @@ class TestKillSwitch:
             AuditEventType.KILL_SWITCH_TRIGGERED,
             AuditEventType.KILL_SWITCH_DEACTIVATED,
         ]
+
+
+class TestKillSwitchCLI:
+    def test_trigger_command_writes_state_and_json(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        exit_code = kill_cli.main(
+            [
+                "trigger",
+                "--reason",
+                "phase0 drill",
+                "--state-dir",
+                str(tmp_path / "state"),
+                "--audit-dir",
+                str(tmp_path / "audit"),
+                "--override-secret",
+                "test-secret",
+                "--json",
+            ]
+        )
+
+        captured = capsys.readouterr()
+        payload = json.loads(captured.out)
+        assert exit_code == 0
+        assert payload["ok"] is True
+        assert payload["status"] == "ACTIVATED"
+        assert json.loads(
+            (tmp_path / "state" / "kill_switch_state.json").read_text()
+        )["active"] is True
+
+    def test_status_command_reports_inactive_without_state_file(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        exit_code = kill_cli.main(
+            [
+                "status",
+                "--state-dir",
+                str(tmp_path / "state"),
+                "--json",
+            ]
+        )
+
+        captured = capsys.readouterr()
+        payload = json.loads(captured.out)
+        assert exit_code == 0
+        assert payload["ok"] is True
+        assert payload["state"]["active"] is False
+
+    def test_generate_override_code_and_deactivate_round_trip(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        generate_exit = kill_cli.main(
+            [
+                "generate-override-code",
+                "--override-secret",
+                "test-secret",
+                "--json",
+            ]
+        )
+        generated = json.loads(capsys.readouterr().out)
+
+        trigger_exit = kill_cli.main(
+            [
+                "trigger",
+                "--reason",
+                "round trip",
+                "--state-dir",
+                str(tmp_path / "state"),
+                "--audit-dir",
+                str(tmp_path / "audit"),
+                "--override-secret",
+                "test-secret",
+                "--json",
+            ]
+        )
+        _ = capsys.readouterr()
+
+        deactivate_exit = kill_cli.main(
+            [
+                "deactivate",
+                "--override-code",
+                generated["override_code"],
+                "--state-dir",
+                str(tmp_path / "state"),
+                "--audit-dir",
+                str(tmp_path / "audit"),
+                "--override-secret",
+                "test-secret",
+                "--json",
+            ]
+        )
+
+        payload = json.loads(capsys.readouterr().out)
+        assert generate_exit == 0
+        assert trigger_exit == 0
+        assert deactivate_exit == 0
+        assert payload["ok"] is True
+        assert payload["state"]["active"] is False
+
+    def test_trigger_command_requires_override_secret(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        exit_code = kill_cli.main(
+            [
+                "trigger",
+                "--reason",
+                "missing secret",
+                "--state-dir",
+                str(tmp_path / "state"),
+                "--audit-dir",
+                str(tmp_path / "audit"),
+                "--json",
+            ]
+        )
+
+        captured = capsys.readouterr()
+        payload = json.loads(captured.out)
+        assert exit_code == 1
+        assert payload["ok"] is False
+        assert "Missing kill-switch override secret" in payload["error"]
 
 
 # ── CircuitBreaker Tests ─────────────────────────────────────────────────────

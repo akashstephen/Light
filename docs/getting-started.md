@@ -48,6 +48,10 @@ For real Breeze-backed research, Light currently works best with a split setup:
 3. **Sync bridge** — `scripts/sync_gcp_data.sh` copies canonical Parquet data and
    instrument masters back from the VM before local backtests.
 
+The VM checkout can be a copied source tree rather than a git clone. The Breeze
+wrapper scripts support either `uv run ...` or a repo-local `.venv/bin/python`
+runtime on that collector machine.
+
 ## Your First Backtest
 
 The shortest path to a real-data backtest is shown below. Each stage is a
@@ -190,6 +194,17 @@ This writes a local `0600`-permission env file that the Breeze job scripts pick
 up automatically. Raw Breeze request/response payloads are archived under
 `data/raw/breeze/ohlcv/equity/<symbol>/` for auditability before the cleaned
 Parquet output is updated.
+
+Before you rely on the VM for broker-connected collection or shadow execution,
+run the new Phase 0 preflight and auth check:
+
+```bash
+scripts/phase0_preflight_check.sh
+uv run --extra broker python -m light.execution auth-check --json
+```
+
+The full VM checklist lives in `docs/vm-deployment.md`, and the next rollout
+step after preflight is documented in `docs/shadow-onboarding.md`.
 
 For listed index options, use the options bootstrap against the contract master:
 

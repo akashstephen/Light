@@ -2,7 +2,7 @@
 
 ## Overview
 
-Light has a comprehensive test suite with **1119 tests** across **52** test modules. Tests are organized into three categories: unit tests, acceptance tests, and integration tests.
+Light has a comprehensive test suite with **1132 tests** across **53** test modules. Tests are organized into three categories: unit tests, acceptance tests, and integration tests.
 
 ## Running Tests
 
@@ -54,6 +54,7 @@ Each module has a corresponding test file. Tests use **fake implementations** (n
 | `test_cost_engine.py` | `light.costs.engine` | 18 | Hand-calculated trade validations, STT side rules, exercise STT, GST on fees only |
 | `test_data_ingestion.py` | `light.data.ingester` | 35 | Bhavcopy parsing, options schema writes, QC checks, dedup, factor-backed adjusted reads |
 | `test_bootstrap_ohlcv.py` | `light.data.bootstrap_ohlcv` | 5 | Historical bootstrap orchestration, error aggregation, CLI failure signaling |
+| `test_bootstrap_verification.py` | `light.data.bootstrap_verification` | 5 | Breeze smoke verification orchestration, CLI reporting, bootstrap failure surfacing |
 | `test_symbol_master.py` | `light.data.symbol_master` | 19 | ISIN lookup, corporate actions, historical names, supported factor building |
 | `test_icici_security_master.py` | `light.data.icici_security_master` | 3 | ICICI bootstrap parsing, filtering, metadata-preserving merges |
 | `test_icici_options_master.py` | `light.data.icici_options_master` | 4 | ICICI index-options bootstrap parsing and merge behavior |
@@ -73,14 +74,14 @@ Each module has a corresponding test file. Tests use **fake implementations** (n
 | `test_order_manager.py` | `light.execution.order_manager` | 32 | State machine, idempotency, in-memory + durable audit log, defensive-copy isolation |
 | `test_position_tracker.py` | `light.execution.position_tracker` | 36 | Weighted-avg cost, grouped fill identity, flatten-all recovery, reconciliation |
 | `test_risk_gateway.py` | `light.execution.risk_gateway` | 40 | Pre-trade checks, block list, quote-backed market validation, option guardrails, fail-closed equity |
-| `test_breeze_adapter.py` | `light.execution.breeze_adapter`, `light.execution.paper_broker` | 29 | Rate limiter, durable session/auth fallback handling, quote-driven paper fills, partial fills, latency timestamps |
+| `test_breeze_adapter.py` | `light.execution.breeze_adapter`, `light.execution.paper_broker`, `light.execution.broker_check` | 33 | Rate limiter, durable session/auth fallback handling, auth-check CLI, quote-driven paper fills, partial fills, latency timestamps |
 | `test_live_ops.py` | `light.execution.live_ops` | 57 | GTT lifecycle truth, stale quotes, durable session recovery, calibration drift, paper-to-live gate |
 | `test_shadow_executor.py` | `light.execution.shadow_executor` | 4 | Live-seeded shadow quotes, predicted orders, broker comparison, cost-calibrator feed-through |
 | `test_multi_strategy.py` | `light.portfolio.multi_strategy` | 27 | Capital allocation, grouped option sleeves, signed Greeks aggregation, mark-to-market drawdown |
 | `test_health_scoring.py` | `light.portfolio.health_scoring` | 17 | Composite scoring, float precision |
 | `test_exposure_monitor.py` | `light.portfolio.exposure_monitor` | 19 | Gross/net/sector tracking |
 | `test_volatility_targeting.py` | `light.portfolio.volatility_targeting` | 20 | Realized vol scaling |
-| `test_kill_switch.py` | `light.safety.kill_switch` | 22 | Emergency flatten, circuit breaker, durable kill-switch audit |
+| `test_kill_switch.py` | `light.safety.kill_switch`, `light.kill` | 26 | Emergency flatten, kill-switch CLI, override-code flow, durable kill-switch audit |
 | `test_telegram_alerts.py` | `light.alerts.telegram` | 19 | Alert dispatch, formatting |
 | `test_dashboard_execution.py` | `light.dashboard.execution` | 12 | Positions, PnL, risk summary |
 | `test_observability.py` | `light.observability.metrics` | 29 | Counters, gauges, histograms, structured logging |

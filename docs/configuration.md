@@ -88,6 +88,20 @@ The loader also accepts shell-quoted values written by
 `scripts/setup_breeze_credentials.sh`, and process environment values still
 override whichever env file was loaded first.
 
+To verify that the resolved credential source actually works against Breeze, run:
+
+```bash
+uv run --extra broker python -m light.execution auth-check --json
+```
+
+If you want to force a specific file:
+
+```bash
+uv run --extra broker python -m light.execution auth-check \
+  --env-file /etc/light/breeze.env \
+  --json
+```
+
 ## Backtest Settings
 
 ```toml

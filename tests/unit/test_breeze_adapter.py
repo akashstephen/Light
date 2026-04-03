@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date
 from typing import Any
 
 import pytest
 
-from light.core.errors import BrokerConnectionError, OrderRejectedError
+import light.execution.__main__ as execution_cli
+import light.execution.broker_check as broker_check
+from light.core.errors import BrokerConnectionError, ConfigError, OrderRejectedError
 from light.core.types import (
     BrokerOrder,
     Exchange,
@@ -171,6 +174,91 @@ class TestBreezeAdapterQueries:
         quote = adapter.get_quote("RELIANCE", "NSE")
         assert quote["last"] == 2500.0
         assert quote["bid"] == 2499.0
+
+
+class TestBrokerAuthCheck:
+    def test_run_broker_auth_check_reports_connection_and_quote(
+        self,
+        tmp_path: Any,
+    ) -> None:
+        env = {
+            "BREEZE_API_KEY": "key",
+            "BREEZE_API_SECRET": "secret",
+            "BREEZE_SESSION_TOKEN": "tok",
+        }
+
+        report = broker_check.run_broker_auth_check(
+            environ=env,
+            adapter_factory=lambda: BreezeAdapter(
+                breeze_client=FakeBreezeClient(),
+                audit_logger=AuditLogger(log_dir=tmp_path / "audit"),
+            ),
+        )
+
+        assert report.broker == "breeze"
+        assert report.credential_source == "environment"
+        assert report.session_credential_kind == "session_token"
+        assert report.symbol == "RELIANCE"
+        assert report.exchange == "NSE"
+        assert report.connect_latency_ms >= 0
+        assert report.quote_latency_ms >= 0
+        assert report.quote_snapshot["last"] == 2500.0
+
+    def test_main_prints_json_report_on_success(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        monkeypatch.setattr(
+            broker_check,
+            "run_broker_auth_check",
+            lambda **_: broker_check.BrokerAuthCheckReport(
+                broker="breeze",
+                credential_source="/tmp/breeze.env",
+                session_credential_kind="session_token",
+                symbol="RELIANCE",
+                exchange="NSE",
+                connect_latency_ms=12.5,
+                quote_latency_ms=8.0,
+                quote_snapshot={"last": 2500.0},
+            ),
+        )
+
+        exit_code = broker_check.main(["--json"])
+
+        captured = capsys.readouterr()
+        payload = json.loads(captured.out)
+        assert exit_code == 0
+        assert payload["ok"] is True
+        assert payload["credential_source"] == "/tmp/breeze.env"
+        assert payload["quote_snapshot"]["last"] == 2500.0
+
+    def test_main_returns_one_on_failure(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        def _raise_failure(**_: Any) -> broker_check.BrokerAuthCheckReport:
+            raise ConfigError("missing credentials")
+
+        monkeypatch.setattr(broker_check, "run_broker_auth_check", _raise_failure)
+
+        exit_code = broker_check.main(["--json"])
+
+        captured = capsys.readouterr()
+        payload = json.loads(captured.out)
+        assert exit_code == 1
+        assert payload == {"ok": False, "error": "missing credentials"}
+
+    def test_execution_main_dispatches_auth_check(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(execution_cli, "broker_check_main", lambda argv: 7)
+
+        exit_code = execution_cli.main(["auth-check", "--json"])
+
+        assert exit_code == 7
 
 
 class TestBreezeAdapterParams:

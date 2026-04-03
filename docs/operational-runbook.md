@@ -5,7 +5,31 @@ Use it for Phase 0 readiness, shadow sessions, paper pilots, and live canaries.
 
 ## 1. Pre-market startup
 
+- if the gateway VM was shut down after the previous session, start it first:
+
+```bash
+gcloud compute instances start <gcp-project-id> \
+  --project <gcp-project-id> \
+  --zone asia-south1-c
+```
+
+- confirm the VM is back in `RUNNING` state before enabling the tunnel:
+
+```bash
+gcloud compute instances describe <gcp-project-id> \
+  --project <gcp-project-id> \
+  --zone asia-south1-c \
+  --format='value(status,networkInterfaces[0].accessConfigs[0].natIP)'
+```
+
 - confirm the VM gateway is reachable and the WireGuard profile is available
+- bring the full-tunnel WireGuard profile up locally once the VM is ready:
+
+```bash
+export PATH="/usr/local/bin:/opt/homebrew/bin:$PATH"
+sudo wg-quick up "$HOME/.config/light/wireguard/light-static-ip.conf"
+```
+
 - verify public egress first:
 
 ```bash
@@ -194,6 +218,20 @@ Any mismatch pauses progression to the next rollout phase.
 ## 8. Daily shutdown
 
 - ensure broker-connected jobs are stopped cleanly
+- optionally park the gateway after local broker work is finished:
+
+```bash
+export PATH="/usr/local/bin:/opt/homebrew/bin:$PATH"
+
+sudo wg-quick down "$HOME/.config/light/wireguard/light-static-ip.conf" 2>/dev/null || true
+sudo wg-quick down "$HOME/.config/light/wireguard/light-static-bs.conf" 2>/dev/null || true
+
+gcloud compute instances stop <gcp-project-id> \
+  --project <gcp-project-id> \
+  --zone asia-south1-c \
+  --quiet
+```
+
 - confirm audit files are flushed
 - confirm logs for the session were captured
 - write a daily note covering any mismatch, reject, or latency anomaly

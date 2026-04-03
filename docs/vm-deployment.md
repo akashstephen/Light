@@ -121,6 +121,56 @@ sudo wg-quick up "$HOME/.config/light/wireguard/light-static-ip.conf"
 Keep the repo checkout on the VM only as a rollback path while the tunnelled
 local model is being proven.
 
+## 3a. Park and resume the gateway VM
+
+If you are done with broker-connected work for the day, you can bring WireGuard
+down locally and stop the VM to save cost.
+
+From the local machine:
+
+```bash
+export PATH="/usr/local/bin:/opt/homebrew/bin:$PATH"
+
+sudo wg-quick down "$HOME/.config/light/wireguard/light-static-ip.conf" 2>/dev/null || true
+sudo wg-quick down "$HOME/.config/light/wireguard/light-static-bs.conf" 2>/dev/null || true
+
+gcloud compute instances stop <gcp-project-id> \
+  --project <gcp-project-id> \
+  --zone asia-south1-c \
+  --quiet
+```
+
+To bring the gateway back later from the local machine:
+
+```bash
+gcloud compute instances start <gcp-project-id> \
+  --project <gcp-project-id> \
+  --zone asia-south1-c
+```
+
+Verify that the instance is running and still has the expected public IP:
+
+```bash
+gcloud compute instances describe <gcp-project-id> \
+  --project <gcp-project-id> \
+  --zone asia-south1-c \
+  --format='value(status,networkInterfaces[0].accessConfigs[0].natIP)'
+```
+
+Then bring WireGuard back up and re-check egress:
+
+```bash
+export PATH="/usr/local/bin:/opt/homebrew/bin:$PATH"
+
+sudo wg-quick up "$HOME/.config/light/wireguard/light-static-ip.conf"
+
+LIGHT_EXPECTED_EGRESS_IP=<vm-static-ip> scripts/verify_static_ip_egress.sh
+```
+
+If the full tunnel is not stable on first bring-up after a restart, bring it
+down again and repeat the bootstrap-profile flow before retrying the full-tunnel
+profile.
+
 ## 4. Install Breeze credentials
 
 The preferred steady-state is to keep Breeze credentials on the local machine

@@ -397,6 +397,51 @@ to do that is **after**:
 3. staged rebuilds and local backtests work
 4. market-hours `shadow-observe` has been captured successfully
 
+### Optional: park the gateway VM when you are done for the day
+
+From the local machine:
+
+```bash
+export PATH="/usr/local/bin:/opt/homebrew/bin:$PATH"
+
+sudo wg-quick down "$HOME/.config/light/wireguard/light-static-ip.conf" 2>/dev/null || true
+sudo wg-quick down "$HOME/.config/light/wireguard/light-static-bs.conf" 2>/dev/null || true
+
+gcloud compute instances stop <gcp-project-id> \
+  --project <gcp-project-id> \
+  --zone asia-south1-c \
+  --quiet
+```
+
+### Bring the gateway back remotely next time
+
+From the local machine:
+
+```bash
+gcloud compute instances start <gcp-project-id> \
+  --project <gcp-project-id> \
+  --zone asia-south1-c
+```
+
+Confirm that it is running:
+
+```bash
+gcloud compute instances describe <gcp-project-id> \
+  --project <gcp-project-id> \
+  --zone asia-south1-c \
+  --format='value(status,networkInterfaces[0].accessConfigs[0].natIP)'
+```
+
+Then bring WireGuard back up and re-verify egress:
+
+```bash
+export PATH="/usr/local/bin:/opt/homebrew/bin:$PATH"
+
+sudo wg-quick up "$HOME/.config/light/wireguard/light-static-ip.conf"
+
+LIGHT_EXPECTED_EGRESS_IP=<vm-static-ip> scripts/verify_static_ip_egress.sh
+```
+
 ## Step 18: Recovery and rollback
 
 If something breaks:

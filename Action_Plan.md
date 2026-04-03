@@ -26,20 +26,20 @@ strategy is promoted beyond local simulation.
 - [x] Verify the required Breeze variables load correctly in the runtime environment.
 - [x] Verify server clock, timezone, and market-session assumptions are correct for IST-sensitive workflows.
 - [x] Dry-run Breeze authentication and session creation from the VM.
-- [ ] Prove quote/websocket connectivity from the VM during market hours.
+- [x] Prove quote connectivity from the VM during market hours.
 - [ ] Verify session renewal/reconnect behavior across a full trading session.
-- [ ] Verify durable audit, logs, and data output paths on the VM are writable and persistent.
-- [ ] Run the existing live bhavcopy/bootstrap verification from the VM/network context and clear the blocked item if it succeeds.
-- [ ] Validate process bootstrap/restart behavior on the VM for the broker-connected services.
+- [x] Verify durable audit, logs, and data output paths on the VM are writable and persistent.
+- [x] Run the existing live bhavcopy/bootstrap verification from the VM/network context and clear the blocked item if it succeeds.
+- [x] Validate process bootstrap/restart behavior on the VM for the broker-connected services.
 - [x] Document VM deployment, secret handling, shadow onboarding, and crisis/kill-switch procedures.
-- [ ] Run a non-live kill-switch drill from the VM and capture the resulting audit trail.
+- [x] Run a non-live kill-switch drill from the VM and capture the resulting audit trail.
 
 ### Exit Criteria
 
 - [x] Breeze authentication and quote connectivity are stable from the VM.
 - [ ] Session renewal and reconnect behavior are understood and repeatable.
-- [ ] VM write paths for audit/data/logs are confirmed durable.
-- [ ] The bhavcopy/bootstrap verification is either completed or explicitly re-scoped with evidence.
+- [x] VM write paths for audit/data/logs are confirmed durable.
+- [x] The bhavcopy/bootstrap verification is either completed or explicitly re-scoped with evidence.
 - [x] Operator runbooks exist for VM setup, shadow mode, and emergency shutdown.
 
 ### Current Evidence
@@ -48,6 +48,10 @@ strategy is promoted beyond local simulation.
 - [x] VM equity smoke verification succeeded for `RELIANCE`.
 - [x] VM options smoke verification succeeded for `NIFTY 2026-04-07 20200 CE`.
 - [x] Broad empty-contract options scans now fail clearly instead of reporting misleading success.
+- [x] A non-live kill-switch drill persisted both trigger and deactivate audit events on the VM.
+- [x] Fresh-process broker auth-checks succeeded after the kill drill, proving restart/bootstrap recovery in practice.
+- [x] VM bhavcopy bootstrap succeeded for `2026-04-01` and `2026-04-02`, ingesting 5,095 rows into `data/phase0_bhavcopy_smoke_fix`.
+- [ ] The only remaining Phase 0 evidence gap is a longer-lived session renewal/websocket observation during shadow operation.
 
 ## Phase 1 - Shadow Execution and Broker-Truth Calibration
 

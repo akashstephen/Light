@@ -62,19 +62,6 @@ OPTIONS_CHAIN_SCHEMA = pa.schema(
     }
 )
 
-# Column mapping from NSE bhavcopy CSV to our schema
-NSE_BHAVCOPY_COLUMNS = {
-    "SYMBOL": "symbol",
-    "OPEN": "open",
-    "HIGH": "high",
-    "LOW": "low",
-    "CLOSE": "close",
-    "TOTTRDQTY": "volume",
-    "TOTRDQTY": "volume",  # Alternative column name
-    "LAST": "last",
-    "PREVCLOSE": "prev_close",
-}
-
 # Series to include (EQ = equity, BE = book entry/T-group)
 VALID_SERIES = {"EQ", "BE"}
 
@@ -295,23 +282,30 @@ class DataIngester:
 
         for row in reader:
             # Strip whitespace from keys and values
-            row = {k.strip(): v.strip() for k, v in row.items() if k}
+            row = {k.strip(): v.strip() if isinstance(v, str) else "" for k, v in row.items() if k}
 
             # Filter to equity series only
-            series = row.get("SERIES", "")
+            series = _get_bhavcopy_value(row, "SERIES", "SctySrs", default="")
             if series not in VALID_SERIES:
                 continue
 
             try:
+                close_price = _parse_bhavcopy_float(row, "CLOSE", "ClsPric")
                 record = {
-                    "symbol": row["SYMBOL"],
+                    "symbol": _get_bhavcopy_value(row, "SYMBOL", "TckrSymb"),
                     "date": target_date,
-                    "open": float(row["OPEN"]),
-                    "high": float(row["HIGH"]),
-                    "low": float(row["LOW"]),
-                    "close": float(row["CLOSE"]),
-                    "volume": int(row.get("TOTTRDQTY", row.get("TOTRDQTY", "0"))),
-                    "adjusted_close": float(row["CLOSE"]),  # placeholder: pre-adjustment
+                    "open": _parse_bhavcopy_float(row, "OPEN", "OpnPric"),
+                    "high": _parse_bhavcopy_float(row, "HIGH", "HghPric"),
+                    "low": _parse_bhavcopy_float(row, "LOW", "LwPric"),
+                    "close": close_price,
+                    "volume": _parse_bhavcopy_int(
+                        row,
+                        "TOTTRDQTY",
+                        "TOTRDQTY",
+                        "TtlTradgVol",
+                        default="0",
+                    ),
+                    "adjusted_close": close_price,  # placeholder: pre-adjustment
                 }
                 records.append(record)
             except (KeyError, ValueError) as e:
@@ -362,7 +356,8 @@ class BhavcopyDownloader:
     """
 
     NSE_BHAVCOPY_URL = (
-        "https://nsearchives.nseindia.com/content/historical/EQUITIES/cm{date:%d%b%Y}bhav.csv.zip"
+        "https://nsearchives.nseindia.com/content/cm/"
+        "BhavCopy_NSE_CM_0_0_0_{date:%Y%m%d}_F_0000.csv.zip"
     )
 
     def download(self, target_date: date) -> str:
@@ -381,7 +376,7 @@ class BhavcopyDownloader:
                 url,
                 headers={
                     "User-Agent": "Mozilla/5.0",
-                    "Accept": "text/html,application/xhtml+xml",
+                    "Accept": "application/zip,text/csv,*/*",
                 },
             )
             with urllib.request.urlopen(req, timeout=30) as resp:
@@ -396,16 +391,42 @@ class BhavcopyDownloader:
                 if not csv_names:
                     msg = f"No CSV file in bhavcopy ZIP for {target_date}"
                     raise DataError(msg)
-                return zf.read(csv_names[0]).decode("utf-8")
+                return zf.read(csv_names[0]).decode("utf-8-sig")
         except zipfile.BadZipFile as e:
             msg = f"Invalid ZIP file for {target_date}: {e}"
             raise DataError(msg) from e
 
     def _build_url(self, target_date: date) -> str:
         """Build NSE bhavcopy URL for a given date."""
-        month_str = target_date.strftime("%b").upper()
-        return (
-            "https://nsearchives.nseindia.com/content/historical/"
-            f"EQUITIES/{target_date.year}/{month_str}/"
-            f"cm{target_date.strftime('%d%b%Y').upper()}bhav.csv.zip"
-        )
+        return self.NSE_BHAVCOPY_URL.format(date=target_date)
+
+
+def _get_bhavcopy_value(
+    row: dict[str, str],
+    *field_names: str,
+    default: str | None = None,
+) -> str:
+    """Return the first non-empty bhavcopy field value across schema variants."""
+    for field_name in field_names:
+        value = row.get(field_name)
+        if value is not None and value != "":
+            return value
+    if default is not None:
+        return default
+    msg = f"Missing bhavcopy field(s): {', '.join(field_names)}"
+    raise KeyError(msg)
+
+
+def _parse_bhavcopy_float(row: dict[str, str], *field_names: str) -> float:
+    """Parse a float field from either the legacy or modern NSE schema."""
+    return float(_get_bhavcopy_value(row, *field_names).replace(",", ""))
+
+
+def _parse_bhavcopy_int(
+    row: dict[str, str],
+    *field_names: str,
+    default: str | None = None,
+) -> int:
+    """Parse an integer field from either the legacy or modern NSE schema."""
+    value = _get_bhavcopy_value(row, *field_names, default=default)
+    return int(float(value.replace(",", "")))

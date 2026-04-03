@@ -198,6 +198,54 @@ def _make_bhavcopy_csv(
     return output.getvalue()
 
 
+def _make_modern_bhavcopy_csv(
+    records: list[dict[str, str]],
+) -> str:
+    """Build a current NSE CM bhavcopy-format CSV string."""
+    output = io.StringIO()
+    fields = [
+        "TradDt",
+        "BizDt",
+        "Sgmt",
+        "Src",
+        "FinInstrmTp",
+        "FinInstrmId",
+        "ISIN",
+        "TckrSymb",
+        "SctySrs",
+        "XpryDt",
+        "FininstrmActlXpryDt",
+        "StrkPric",
+        "OptnTp",
+        "FinInstrmNm",
+        "OpnPric",
+        "HghPric",
+        "LwPric",
+        "ClsPric",
+        "LastPric",
+        "PrvsClsgPric",
+        "UndrlygPric",
+        "SttlmPric",
+        "OpnIntrst",
+        "ChngInOpnIntrst",
+        "TtlTradgVol",
+        "TtlTrfVal",
+        "TtlNbOfTxsExctd",
+        "SsnId",
+        "NewBrdLotQty",
+        "Rmks",
+        "Rsvd1",
+        "Rsvd2",
+        "Rsvd3",
+        "Rsvd4",
+    ]
+    writer = csv.DictWriter(output, fieldnames=fields)
+    writer.writeheader()
+    for rec in records:
+        writer.writerow(rec)
+    return output.getvalue()
+
+
 # ── DataStore Tests ──────────────────────────────────────────────────────────
 
 
@@ -640,6 +688,74 @@ class TestIngesterBhavcopy:
         assert result.source == "nse_bhavcopy"
         assert len(result.checksum) == 64  # SHA-256 hex
 
+    def test_ingest_single_day_modern_cm_format(self, tmp_path: Path) -> None:
+        target = date(2026, 4, 1)
+        csv_content = _make_modern_bhavcopy_csv(
+            [
+                {
+                    "TradDt": "2026-04-01",
+                    "BizDt": "2026-04-01",
+                    "Sgmt": "CM",
+                    "Src": "NSE",
+                    "FinInstrmTp": "STK",
+                    "FinInstrmId": "2885",
+                    "ISIN": "INE002A01018",
+                    "TckrSymb": "RELIANCE",
+                    "SctySrs": "EQ",
+                    "FinInstrmNm": "RELIANCE INDUSTRIES LTD",
+                    "OpnPric": "2500.00",
+                    "HghPric": "2520.00",
+                    "LwPric": "2490.00",
+                    "ClsPric": "2510.00",
+                    "LastPric": "2508.00",
+                    "PrvsClsgPric": "2495.00",
+                    "TtlTradgVol": "5000000",
+                    "TtlTrfVal": "12500000000.00",
+                    "TtlNbOfTxsExctd": "100000",
+                    "SsnId": "F1",
+                    "NewBrdLotQty": "1",
+                },
+                {
+                    "TradDt": "2026-04-01",
+                    "BizDt": "2026-04-01",
+                    "Sgmt": "CM",
+                    "Src": "NSE",
+                    "FinInstrmTp": "STK",
+                    "FinInstrmId": "19078",
+                    "ISIN": "IN0020200104",
+                    "TckrSymb": "SGBJUN28",
+                    "SctySrs": "GB",
+                    "FinInstrmNm": "2.5%GOLDBONDS2028SR-III",
+                    "OpnPric": "13625.02",
+                    "HghPric": "14299.99",
+                    "LwPric": "13625.02",
+                    "ClsPric": "14295.48",
+                    "LastPric": "14285.00",
+                    "PrvsClsgPric": "13617.60",
+                    "TtlTradgVol": "404",
+                    "TtlTrfVal": "5739643.43",
+                    "TtlNbOfTxsExctd": "67",
+                    "SsnId": "F1",
+                    "NewBrdLotQty": "1",
+                },
+            ]
+        )
+
+        downloader = FakeDownloader({target: csv_content})
+        ingester = DataIngester(tmp_path, downloader=downloader)
+
+        result = ingester.ingest_bhavcopy(target)
+
+        assert result.success
+        assert result.records_ingested == 1
+
+        parquet_path = tmp_path / "clean" / "ohlcv" / "equity" / "2026.parquet"
+        df = pd.read_parquet(parquet_path)
+        assert len(df) == 1
+        assert df.iloc[0]["symbol"] == "RELIANCE"
+        assert df.iloc[0]["close"] == 2510.0
+        assert df.iloc[0]["volume"] == 5_000_000
+
     def test_creates_parquet_file(self, tmp_path: Path) -> None:
         target = date(2025, 3, 3)
         csv_content = _make_bhavcopy_csv(
@@ -923,10 +1039,11 @@ class TestBhavcopyDownloader:
     def test_url_format(self) -> None:
         dl = BhavcopyDownloader()
         url = dl._build_url(date(2025, 3, 15))
-        assert "cm15MAR2025bhav.csv.zip" in url
+        assert "BhavCopy_NSE_CM_0_0_0_20250315_F_0000.csv.zip" in url
         assert "nsearchives.nseindia.com" in url
 
-    def test_url_contains_year_month_path(self) -> None:
+    def test_url_uses_current_cm_archive_path(self) -> None:
         dl = BhavcopyDownloader()
         url = dl._build_url(date(2024, 12, 25))
-        assert "/2024/DEC/" in url
+        assert "/content/cm/" in url
+        assert url.endswith("BhavCopy_NSE_CM_0_0_0_20241225_F_0000.csv.zip")

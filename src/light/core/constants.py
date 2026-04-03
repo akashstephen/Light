@@ -16,26 +16,29 @@ MARKET_CLOSE = datetime.time(15, 30, tzinfo=IST)
 PRE_OPEN_START = datetime.time(9, 0, tzinfo=IST)
 PRE_OPEN_END = datetime.time(9, 8, tzinfo=IST)
 
-# NSE holidays for 2026 (update annually)
-# Source: https://www.nseindia.com/resources/exchange-communication-holidays
+# NSE capital-market holidays for 2026 (update annually)
+# Source: https://www.nseindia.com/api/holiday-master?type=trading (CM segment)
 NSE_HOLIDAYS: frozenset[datetime.date] = frozenset(
     {
+        datetime.date(2026, 1, 15),  # Municipal Corporation Election - Maharashtra
         datetime.date(2026, 1, 26),  # Republic Day
-        datetime.date(2026, 3, 10),  # Maha Shivaratri
-        datetime.date(2026, 3, 30),  # Id-Ul-Fitr (Eid)
+        datetime.date(2026, 3, 3),  # Holi
+        datetime.date(2026, 3, 21),  # Id-Ul-Fitr (Ramadan Eid)
+        datetime.date(2026, 3, 26),  # Shri Ram Navami
         datetime.date(2026, 3, 31),  # Id-Ul-Fitr (Eid)
-        datetime.date(2026, 4, 2),  # Ram Navami
+        # 2026-04-01 is a trading day for NSE CM; bank closing applies to other segments.
         datetime.date(2026, 4, 3),  # Good Friday
         datetime.date(2026, 4, 14),  # Dr. Ambedkar Jayanti
         datetime.date(2026, 5, 1),  # Maharashtra Day
-        datetime.date(2026, 6, 5),  # Id-Ul-Zuha (Bakri Id)
-        datetime.date(2026, 7, 6),  # Muharram
+        datetime.date(2026, 5, 28),  # Bakri Id
+        datetime.date(2026, 6, 26),  # Muharram
         datetime.date(2026, 8, 15),  # Independence Day
-        datetime.date(2026, 8, 19),  # Parsi New Year
+        datetime.date(2026, 9, 14),  # Ganesh Chaturthi
         datetime.date(2026, 10, 2),  # Mahatma Gandhi Jayanti
-        datetime.date(2026, 10, 20),  # Diwali (Laxmi Puja)
-        datetime.date(2026, 10, 21),  # Diwali Balipratipada
-        datetime.date(2026, 11, 5),  # Guru Nanak Jayanti
+        datetime.date(2026, 10, 20),  # Dussehra
+        datetime.date(2026, 11, 8),  # Diwali Laxmi Pujan
+        datetime.date(2026, 11, 10),  # Diwali Balipratipada
+        datetime.date(2026, 11, 24),  # Prakash Gurpurb Sri Guru Nanak Dev
         datetime.date(2026, 12, 25),  # Christmas
     }
 )

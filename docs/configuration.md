@@ -271,9 +271,15 @@ default_slippage_bps = 0       # Zero slippage for determinism
 | `BREEZE_SESSION_TOKEN` | ICICI Breeze `Success.session_token` from `customerdetails`; preferred for unattended jobs because Light can seed the SDK session directly |
 | `BREEZE_API_SESSION` | ICICI Breeze login redirect `API_Session`; Light can exchange it via `generate_session(...)`, but it is less durable than `BREEZE_SESSION_TOKEN` and usually needs refreshing sooner |
 
-For VM-side historical collection, prefer `~/.config/light/breeze.env` for
-interactive or user-owned jobs, or a root-managed `/etc/light/breeze.env` for
-systemd/cron-style automation, then run `scripts/run_breeze_history_job.sh`,
-`scripts/run_breeze_options_job.sh`, or the equivalent `uv run --extra broker
-python -m ...` module directly.
+For local historical collection through the VM static-IP egress path, prefer
+`~/.config/light/breeze.env` for interactive or user-owned jobs, or a
+root-managed `/etc/light/breeze.env` for systemd/cron-style automation, then
+run `scripts/run_breeze_history_job.sh`, `scripts/run_breeze_options_job.sh`,
+or the equivalent `uv run --extra broker python -m ...` module directly.
+Keep VM-side credentials only if you want an emergency fallback runtime on the
+gateway host.
+For local tunnelled broker sessions, prefer keeping `BREEZE_SESSION_TOKEN` in
+that env file once it has been minted from a working auth path. `BREEZE_API_SESSION`
+is still supported, but the durable session token avoids re-running the more
+fragile session exchange on every local auth path.
 Process environment values override the env-file values when both are present.

@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+import light.data.breeze_historical as breeze_historical
 import light.execution.__main__ as execution_cli
 import light.execution.broker_check as broker_check
 from light.core.errors import BrokerConnectionError, BrokerError, ConfigError, OrderRejectedError
@@ -89,6 +90,23 @@ class FakeBreezeClient:
     def get_quotes(self, **kwargs: Any) -> dict[str, Any]:
         self.last_quotes_kwargs = kwargs
         return self.quote_response
+
+
+@pytest.fixture(autouse=True)
+def isolate_default_breeze_env_files(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+) -> None:
+    monkeypatch.setattr(
+        breeze_historical,
+        "DEFAULT_BREEZE_USER_ENV_FILE",
+        tmp_path / "missing-user-breeze.env",
+    )
+    monkeypatch.setattr(
+        breeze_historical,
+        "DEFAULT_BREEZE_ENV_FILE",
+        tmp_path / "missing-system-breeze.env",
+    )
 
 
 # ── Fixtures ────────────────────────────────────────────────────────────────

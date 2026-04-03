@@ -293,9 +293,9 @@ class BhavcopyDownloader:
 
 Downloads Breeze daily cash-equity history, archives raw request/response payloads,
 and writes the same canonical yearly equity Parquet files used by `DataStore`.
-This is intended for environments where historical data access must originate from
-a Breeze-whitelisted host, but the downstream research workflow should stay
-provider-agnostic.
+This is intended for environments where Breeze access must still egress through
+a whitelisted public IP, but the downstream research workflow should stay
+provider-agnostic and local-first.
 
 For NSE/BSE cash equities, the ingester resolves Light's canonical NSE symbol to
 ICICI's broker `ShortName` before making the API request, but it preserves the
@@ -325,6 +325,9 @@ the process environment. CLI callers can also pass a custom `--env-file`.
 `BREEZE_SESSION_TOKEN` should be the `Success.session_token` returned by the
 `customerdetails` HTTP response and is preferred for unattended collection.
 `BREEZE_API_SESSION` remains supported as a fallback login-exchange token.
+For local runs over the VM static-IP tunnel, the session token is strongly
+preferred once available, because it avoids repeating the more brittle auth
+exchange during every local startup.
 
 ### Raw Audit Trail
 
@@ -381,11 +384,15 @@ the iMac to copy:
 - `config/instruments/symbol_master.json`
 - `config/instruments/options_master.json`
 
-from the GCP collector VM into the local repo checkout. This keeps the VM as the
-network-restricted acquisition host while local research continues against the
-same canonical Parquet layout.
-The remote `~/Light` directory can be a copied source-only checkout; Git
-metadata is not required for the data sync itself.
+from a fallback GCP VM run into the local repo checkout. The preferred operating
+model is now local compute plus VM static-IP egress, but `scripts/sync_gcp_data.sh`
+still preserves the older rollback path when a VM-side run was required.
+The remote `~/Light` directory can be a copied source-only checkout; Git metadata
+is not required for the data sync itself.
+
+If local broker auth succeeds but larger broker responses stall, inspect the VM
+gateway for a missing host-firewall `UDP/51820` allow rule or missing TCP MSS
+clamp before treating it as a data-layer credential issue.
 
 ---
 
@@ -552,7 +559,7 @@ uv run --extra broker python -m light.data.bootstrap_breeze_options \
   --data-dir data
 ```
 
-For the first collector validation, start with a constrained smoke run against a
+For the first tunnelled validation, start with a constrained smoke run against a
 single live expiry:
 
 ```bash
@@ -573,8 +580,9 @@ After that works, widen the date range and remove the `--limit` cap. For smoke
 verification, target a known liquid strike instead of relying on the first
 listed contract.
 
-For the larger historical backfill needed by local backtests, use the Nifty VM
-wrapper instead of hand-building the lower-level CLI each time:
+For the larger historical backfill needed by local backtests, use the Nifty
+wrapper locally while the tunnel is up instead of hand-building the lower-level
+CLI each time:
 
 ```bash
 scripts/run_nifty_options_backfill.sh

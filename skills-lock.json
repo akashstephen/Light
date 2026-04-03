@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "skills": {
+    "quant-analyst": {
+      "source": "404kidwiz/claude-supercode-skills",
+      "sourceType": "github",
+      "computedHash": "99ada7f2ca8d29ba2c74ef7a5e82383a5a9c0797eda657a4c85200b947b58d8a"
+    }
+  }
+}

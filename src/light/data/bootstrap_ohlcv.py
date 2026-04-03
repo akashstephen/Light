@@ -27,6 +27,7 @@ class OHLCVBootstrapReport:
     successful_days: int
     failed_days: int
     records_ingested: int
+    skipped_days: int = 0
     qc_report: QCReport | None = None
     errors: tuple[str, ...] = ()
 
@@ -45,12 +46,21 @@ def bootstrap_ohlcv_history(
 
     ingester = DataIngester(data_dir, downloader=downloader)
     results = ingester.ingest_date_range(start, end)
+    skipped_days = sum(
+        1 for result in results if result.errors == ("Not a trading day",)
+    )
     successful_days = sum(1 for result in results if result.success)
+    failed_days = sum(
+        1
+        for result in results
+        if not result.success and result.errors != ("Not a trading day",)
+    )
     records_ingested = sum(result.records_ingested for result in results)
     qc_report = ingester.run_qc() if run_qc else None
     errors = tuple(
         f"{result.date.isoformat()}: {error}"
         for result in results
+        if result.errors != ("Not a trading day",)
         for error in result.errors
     )
 
@@ -58,9 +68,10 @@ def bootstrap_ohlcv_history(
         data_dir=Path(data_dir),
         start_date=start,
         end_date=end,
-        trading_days_processed=len(results),
+        trading_days_processed=successful_days + failed_days,
         successful_days=successful_days,
-        failed_days=len(results) - successful_days,
+        failed_days=failed_days,
+        skipped_days=skipped_days,
         records_ingested=records_ingested,
         qc_report=qc_report,
         errors=errors,
@@ -116,8 +127,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(
         "Bootstrapped "
         f"{report.records_ingested} records across {report.successful_days}/"
-        f"{report.trading_days_processed} calendar days into {report.data_dir}."
+        f"{report.trading_days_processed} trading days into {report.data_dir}."
     )
+    if report.skipped_days > 0:
+        print(f"Skipped {report.skipped_days} non-trading calendar days.")
     if report.qc_report is not None:
         print(
             "QC "

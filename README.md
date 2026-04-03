@@ -40,15 +40,38 @@ See [Getting Started](docs/getting-started.md) for a full tutorial including you
 
 ## Real-Data Operating Model
 
-- **Local git clone = source of truth** for code, commits, and pushes.
-- **Breeze-whitelisted VM = source-only collector** running a copied `~/Light`
-  checkout; GitHub auth is intentionally unnecessary there.
-- **Canonical data syncs back locally** via `scripts/sync_gcp_data.sh` so
-  research and backtests can run on the iMac against the same Parquet layouts
-  the VM produced.
-- **Historical Nifty options backfills** can be run on the VM with
-  `scripts/run_nifty_options_backfill.sh`, which refreshes the ICICI options
-  master and resumes interrupted historical pulls safely.
+- **Local git clone = source of truth** for code, public-data pulls, research,
+  and backtests.
+- **GCP VM = static-IP egress gateway** for ICICI/Breeze traffic, with an
+  optional copied `~/Light` checkout kept only as a fallback path.
+- **Broker/Breeze commands can run locally** once WireGuard is up and
+  `scripts/verify_static_ip_egress.sh` confirms that the VM's public IP is in
+  use.
+- **The local broker path is now proven** for preflight, `auth-check`, targeted
+  equity and options smoke runs, and an after-hours `shadow-observe` dry run.
+- **`scripts/sync_gcp_data.sh` remains available as a fallback**, not the
+  default operating model, for cases where a VM-side run was still required.
+- **Historical Nifty options backfills** can run locally over the tunnel; the
+  existing VM wrapper remains the rollback path if the egress tunnel is not yet
+  proven.
+
+## Important rollout notes
+
+- **Use the bootstrap WireGuard profile first on macOS.** The first full-tunnel
+  bring-up can steal the default route before the peer is proven and make the
+  Mac look "offline". `scripts/render_wireguard_client_config.sh --bootstrap`
+  now creates a short `wg-quick`-safe bootstrap profile for that first step.
+- **A successful WireGuard handshake is not enough.** The VM gateway also needs
+  `UDP/51820` allowed in both GCP and the VM host firewall, plus TCP MSS
+  clamping on forwarded SYN packets. Without that MSS clamp, broker auth can
+  look partially healthy while larger quote responses stall or reset.
+- **Prefer a local `BREEZE_SESSION_TOKEN` for tunnelled broker runs.**
+  `BREEZE_API_SESSION` is still supported, but the durable session token is the
+  safer steady-state credential for unattended local broker commands.
+- **The remaining meaningful Phase 0 gap is market-hours local quote evidence.**
+  The next live proof should be a persisted market-hours
+  `scripts/run_shadow_quote_observation.sh` run from the iMac through the VM
+  tunnel.
 
 ## Architecture
 

@@ -159,6 +159,43 @@ class TestBootstrapOHLCVHistory:
             "2025-03-04: Download failed: datetime.date(2025, 3, 4)",
         )
 
+    def test_skips_non_trading_days_without_marking_failure(self, tmp_path: Path) -> None:
+        csv_data = {
+            date(2025, 3, 3): _make_bhavcopy_csv(
+                [
+                    {
+                        "SYMBOL": "RELIANCE",
+                        "SERIES": "EQ",
+                        "OPEN": "2500",
+                        "HIGH": "2520",
+                        "LOW": "2490",
+                        "CLOSE": "2510",
+                        "LAST": "2508",
+                        "PREVCLOSE": "2495",
+                        "TOTTRDQTY": "5000000",
+                        "TOTTRDVAL": "12500000000",
+                        "TIMESTAMP": "03-Mar-2025",
+                        "TOTALTRADES": "100000",
+                        "ISIN": "INE002A01018",
+                    }
+                ]
+            ),
+        }
+
+        report = bootstrap_ohlcv_history(
+            date(2025, 3, 1),
+            date(2025, 3, 3),
+            data_dir=tmp_path,
+            downloader=FakeDownloader(csv_data),
+        )
+
+        assert report.trading_days_processed == 1
+        assert report.successful_days == 1
+        assert report.failed_days == 0
+        assert report.skipped_days == 2
+        assert report.records_ingested == 1
+        assert report.errors == ()
+
 
 class TestBootstrapOHLCVMain:
     def test_returns_zero_when_ingestion_and_qc_pass(
@@ -202,7 +239,7 @@ class TestBootstrapOHLCVMain:
 
         captured = capsys.readouterr()
         assert exit_code == 0
-        assert "Bootstrapped 1 records across 1/1 calendar days" in captured.out
+        assert "Bootstrapped 1 records across 1/1 trading days" in captured.out
         assert "QC passed: 9 checks passed, 0 failed." in captured.out
 
     def test_returns_one_when_qc_or_ingestion_fails(

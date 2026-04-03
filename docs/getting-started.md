@@ -42,15 +42,21 @@ uv run pytest tests/ -v --tb=short
 
 For real Breeze-backed research, Light currently works best with a split setup:
 
-1. **GCP VM** — Breeze-whitelisted collector that runs the repository checkout at
-   `~/Light` and pulls raw plus canonical market data.
-2. **Local iMac** — main git clone, research machine, and backtest environment.
-3. **Sync bridge** — `scripts/sync_gcp_data.sh` copies canonical Parquet data and
-   instrument masters back from the VM before local backtests.
+1. **GCP VM** — Breeze-whitelisted static-IP gateway running WireGuard and kept
+   lightweight.
+2. **Local iMac** — main git clone, research machine, and the default runtime
+   for historical ingestion, broker checks, and backtests.
+3. **Tunnel bridge** — broker/Breeze traffic goes local -> WireGuard ->
+   VM static IP, while public/NSE historical ingestion stays local and
+   untunneled.
 
-The VM checkout can be a copied source tree rather than a git clone. The Breeze
-wrapper scripts support either `uv run ...` or a repo-local `.venv/bin/python`
-runtime on that collector machine.
+The VM can still keep a copied source tree rather than a git clone as a
+rollback path. The Breeze wrapper scripts support either `uv run ...` or a
+repo-local `.venv/bin/python` runtime there, but the preferred steady state is
+local compute plus VM egress.
+
+If you want one single end-to-end checklist for the current local-first
+workflow, use `docs/local-first-step-by-step.md`.
 
 ## Your First Backtest
 
@@ -150,6 +156,9 @@ A brand-new bootstrap only contains contracts that ICICI lists **today**. If
 you want expired contracts to remain available for backtests, keep
 `config/instruments/options_master.json` under version control and rerun the
 bootstrap so new live contracts are merged in without dropping older entries.
+For the staged local rebuild, this means the options leg should use a recent
+validation window rather than replaying the full cash-equity history range
+against today's listed contracts.
 
 Then bootstrap historical bhavcopies:
 
@@ -163,9 +172,48 @@ uv run python -m light.data.bootstrap_ohlcv \
 The bootstrap command exits non-zero if any trading day fails to ingest or if the
 post-ingestion QC checks fail, so it is safe to wire into automation.
 
-If your real historical data must be pulled from a Breeze-whitelisted VM, use the
-equity-only Breeze bootstrap there instead. It writes the same canonical
-`data/clean/ohlcv/equity/{YYYY}.parquet` files that `DataStore` consumes locally.
+If you want a **staged** rebuild that leaves the current `data/` tree untouched
+until validation passes, use the local rebuild wrapper instead:
+
+```bash
+scripts/run_local_dataset_rebuild.sh \
+  --staging-data-dir data/rebuild-local \
+  --start 2024-01-01 \
+  --end 2026-04-02 \
+  --expected-egress-ip <vm-static-ip>
+```
+
+That wrapper:
+
+- rebuilds public cash-equity history into an isolated staging root,
+- backfills a **narrow** Nifty options validation slice through the tunnel
+  (last 30 days, nearest 1 expiry, `CE` only by default),
+- runs the existing local Nifty options validation backtest,
+- and leaves `data/audit/` / `data/shadow/` untouched until you explicitly
+  promote the staged dataset.
+
+If the public-equity leg already succeeded and you only need to rerun the
+broker-backed slice, reuse the staged root instead of re-pulling bhavcopies:
+
+```bash
+scripts/run_local_dataset_rebuild.sh \
+  --options-only \
+  --staging-data-dir data/rebuild-local \
+  --end 2026-04-02 \
+  --expected-egress-ip <vm-static-ip>
+```
+
+Tune that validation slice with:
+
+- `--options-backfill-days N`
+- `--options-upcoming-expiries N`
+- `--options-option-type CE|PE`
+
+If you need Breeze-backed historical equity data, bring up the WireGuard tunnel
+first and run the Breeze bootstrap locally so the ICICI/Breeze requests still
+egress through the VM static IP. It writes the same canonical
+`data/clean/ohlcv/equity/{YYYY}.parquet` files that `DataStore` consumes
+locally.
 
 ```bash
 uv run --extra broker python -m light.data.bootstrap_breeze_ohlcv \
@@ -196,16 +244,34 @@ up automatically. Raw Breeze request/response payloads are archived under
 `data/raw/breeze/ohlcv/equity/<symbol>/` for auditability before the cleaned
 Parquet output is updated.
 
-Before you rely on the VM for broker-connected collection or shadow execution,
-run the new Phase 0 preflight and auth check:
+Before you rely on the tunnel for broker-connected collection or shadow
+execution, verify that your current public IP matches the VM static IP and then
+run the new Phase 0 preflight plus auth check locally:
 
 ```bash
+LIGHT_EXPECTED_EGRESS_IP=<vm-static-ip> scripts/verify_static_ip_egress.sh
+
+LIGHT_REQUIRE_STATIC_IP_EGRESS=1 \
+LIGHT_EXPECTED_EGRESS_IP=<vm-static-ip> \
 scripts/phase0_preflight_check.sh
+
 uv run --extra broker python -m light.execution auth-check --json
 ```
 
-The full VM checklist lives in `docs/vm-deployment.md`, and the next rollout
-step after preflight is documented in `docs/shadow-onboarding.md`.
+The full static-IP egress setup lives in `docs/vm-deployment.md`, and the next
+rollout step after preflight is documented in `docs/shadow-onboarding.md`.
+
+Important notes from the rollout:
+
+- Prefer keeping `BREEZE_SESSION_TOKEN` in `~/.config/light/breeze.env` for
+  local broker sessions. `BREEZE_API_SESSION` still works as an exchange token,
+  but the durable session token is the more reliable local steady state.
+- On macOS, bring up the bootstrap WireGuard profile before the full-tunnel one.
+  The first full-tunnel bring-up can disrupt normal internet if the peer is not
+  already proven.
+- If `scripts/verify_static_ip_egress.sh` passes but quote requests still hang
+  or reset, inspect the VM gateway for a missing host-firewall `UDP/51820`
+  allow rule or a missing TCP MSS clamp before rotating credentials.
 
 For listed index options, use the options bootstrap against the contract master:
 
@@ -223,7 +289,7 @@ This archives raw responses under
 canonical per-expiry chain files under
 `data/clean/options/{underlying_slug}/{YYYY}/{expiry}.parquet`.
 
-For the first VM smoke run, start smaller so you validate auth, expiry
+For the first tunnelled smoke run, start smaller so you validate auth, expiry
 resolution, and storage layout before widening the history range:
 
 ```bash
@@ -243,7 +309,7 @@ scripts/run_breeze_options_job.sh \
 After that succeeds, widen the date range and remove `--limit`.
 
 For the historical backfill needed by local options backtests, use the higher
-level Nifty wrapper on the Breeze-whitelisted VM:
+level Nifty wrapper locally while the tunnel is up:
 
 ```bash
 scripts/run_nifty_options_backfill.sh
@@ -273,8 +339,8 @@ scripts/run_nifty_options_backfill.sh
 on recent and future expiries while the canonical `options_master.json` still
 preserves older expired contracts for research.
 
-After the VM finishes collecting history, sync the canonical data artifacts back
-to your local research machine before running backtests there:
+If you ever need to fall back to a VM-side collection run, sync the canonical
+data artifacts back before running local backtests:
 
 ```bash
 scripts/sync_gcp_data.sh <instance> <zone> ~/Light .
@@ -293,6 +359,18 @@ That runner loads the nearest available local Nifty expiry, picks a liquid CE
 vertical spread from the synced chain, and runs a next-bar call-spread
 backtest. It is an **infrastructure validation** run for the local options path,
 not a production alpha strategy.
+
+After you have inspected the staged rebuild and are satisfied with the local
+backtest evidence, promote it into canonical `data/` paths with:
+
+```bash
+scripts/promote_staged_local_dataset.sh \
+  --staging-data-dir data/rebuild-local \
+  --yes
+```
+
+This backs up the previous `data/clean`, `data/raw`, and `data/features` trees
+under `data/backups/` and preserves `data/audit/` plus `data/shadow/`.
 
 That copies:
 

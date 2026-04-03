@@ -5,8 +5,21 @@ Use it for Phase 0 readiness, shadow sessions, paper pilots, and live canaries.
 
 ## 1. Pre-market startup
 
-- confirm the VM is reachable and the repo checkout is current
-- run `scripts/phase0_preflight_check.sh`
+- confirm the VM gateway is reachable and the WireGuard profile is available
+- verify public egress first:
+
+```bash
+LIGHT_EXPECTED_EGRESS_IP=<vm-static-ip> scripts/verify_static_ip_egress.sh
+```
+
+- run the local broker preflight through the tunnel:
+
+```bash
+LIGHT_REQUIRE_STATIC_IP_EGRESS=1 \
+LIGHT_EXPECTED_EGRESS_IP=<vm-static-ip> \
+scripts/phase0_preflight_check.sh
+```
+
 - verify the expected credential source (`BREEZE_ENV_FILE` or default env-file path)
 - verify durable audit and log paths are writable
 - confirm the day's intended mode: shadow, paper, or live
@@ -14,7 +27,8 @@ Use it for Phase 0 readiness, shadow sessions, paper pilots, and live canaries.
 
 ## 2. Broker connectivity check
 
-Use the broker auth-check before every broker-connected session:
+Use the broker auth-check before every broker-connected session from the local
+machine while the tunnel is up:
 
 ```bash
 uv run --extra broker python -m light.execution auth-check --json
@@ -22,16 +36,32 @@ uv run --extra broker python -m light.execution auth-check --json
 
 If this fails, do **not** proceed to shadow, paper, or live trading.
 
-On source-only VM checkouts that rely on the repo-local virtualenv, the
-equivalent command is:
+Keep the older VM-resident command only as a rollback path:
 
 ```bash
 .venv/bin/python -m light.execution auth-check --json
 ```
 
+### Known failure patterns
+
+- If your public IP is **not** the VM static IP, stop and fix the tunnel before
+  touching credentials.
+- If your public IP **is** the VM static IP but quote requests hang or reset,
+  check the VM gateway for:
+  - a host-firewall `UDP/51820` allow rule
+  - a TCP MSS clamp on forwarded SYN packets
+- Prefer keeping `BREEZE_SESSION_TOKEN` in the local secure env file for
+  tunnelled broker sessions. It avoids re-running the more brittle
+  `API_Session -> customerdetails` exchange on every local auth path.
+- If the local env file only has `BREEZE_API_SESSION` and the local path starts
+  failing while the VM fallback still works, mint a fresh `BREEZE_SESSION_TOKEN`
+  from the working VM auth path and add it to the local secure env file.
+- On macOS, do the first bring-up with the bootstrap WireGuard profile before
+  enabling the full-tunnel profile.
+
 ## 3. Bootstrap smoke verification
 
-Before the first shadow or paper session on a fresh VM setup, run a small
+Before the first shadow or paper session on a fresh tunnelled setup, run a small
 bootstrap smoke test:
 
 ```bash
@@ -56,14 +86,14 @@ scripts/run_breeze_bootstrap_verification.sh options \
   --json
 ```
 
-Do not treat the VM as broker-ready until these succeed. A zero-record
-verification is now treated as a failure, so holiday/empty-contract runs no
-longer look healthy.
+Do not treat the local-through-tunnel path as broker-ready until these succeed.
+A zero-record verification is now treated as a failure, so holiday/empty-contract
+runs no longer look healthy.
 
 ## 4. Shadow quote observation gate
 
 Before closing Phase 0, run a short market-hours quote observation window from
-the VM:
+the local machine while the tunnel is active:
 
 ```bash
 scripts/run_shadow_quote_observation.sh \
@@ -74,12 +104,15 @@ scripts/run_shadow_quote_observation.sh \
 ```
 
 This command is intentionally polling-based. It does **not** claim websocket
-coverage; it proves that the VM can repeatedly fetch live quotes, seed the
-paper/shadow path, and persist quote-staleness evidence under `data/shadow/`
-and `data/audit/`.
+coverage; it proves that the local machine can repeatedly fetch live quotes
+through the VM static IP, seed the paper/shadow path, and persist
+quote-staleness evidence under `data/shadow/` and `data/audit/`.
 
 Do not advance if the report shows zero successful quotes, repeated quote
 failures, or repeated local stale episodes.
+
+An after-hours `shadow-observe` run is useful as a transport dry run, but stale
+exchange timestamps mean it does **not** close the market-hours readiness gate.
 
 ## 5. Kill-switch procedures
 
@@ -119,7 +152,8 @@ uv run python -m light.kill deactivate \
 
 ### Live emergency activation
 
-Use live broker mode only when an actual emergency requires it:
+Use live broker mode only when an actual emergency requires it, and only after
+the tunnel egress IP has been verified:
 
 ```bash
 uv run --extra broker python -m light.kill trigger \
@@ -143,7 +177,8 @@ After any crash or controlled restart:
 
 - verify the kill-switch state file if an emergency action occurred
 - replay/recover from the durable audit stream before resuming
-- re-run the broker auth-check if the process restart crossed market hours
+- re-run `scripts/verify_static_ip_egress.sh` and the broker auth-check if the
+  process restart crossed market hours
 - verify reconciliation before any new order flow is allowed
 
 ## 7. Reconciliation cadence

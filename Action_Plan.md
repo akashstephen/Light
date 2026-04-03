@@ -1,7 +1,8 @@
 # Action Plan
 
 > Purpose: phased operator checklist for the next stage of Light now that Breeze
-> API access exists on the Google VM.
+> API access exists and the Google VM is being re-scoped to a static-IP egress
+> gateway instead of the default compute host.
 >
 > Rule of progression: do not advance a phase until its exit criteria are met.
 > Any unexplained reconciliation mismatch, missing audit evidence, stale-quote
@@ -12,35 +13,37 @@
 - [x] Rank 1-5 remediation completed
 - [x] Quant math hardening completed
 - [x] Shadow execution, durable audit, recovery, and promotion-evidence plumbing exist
-- [x] Breeze credentials reportedly exist on the Google VM
+- [x] Breeze connectivity is proven on the Google VM fallback path
 - [x] VM-side broker connectivity and operational runbooks verified in practice
 
-## Phase 0 - VM and Broker Readiness
+## Phase 0 - Local Compute and Static-IP Broker Readiness
 
-**Goal:** prove the VM can safely host the broker-connected stack before any
-strategy is promoted beyond local simulation.
+**Goal:** prove the local machine can safely run the broker-connected stack while
+the VM provides only the static-IP egress path and fallback host.
 
 ### Checklist
 
-- [x] Confirm the exact Breeze env file path on the Google VM and lock down file permissions.
-- [x] Verify the required Breeze variables load correctly in the runtime environment.
-- [x] Verify server clock, timezone, and market-session assumptions are correct for IST-sensitive workflows.
-- [x] Dry-run Breeze authentication and session creation from the VM.
-- [x] Prove quote connectivity from the VM during market hours.
-- [ ] Capture a persisted market-hours `shadow-observe` run and verify quote polling/reconnect behavior is repeatable from the VM.
-- [x] Verify durable audit, logs, and data output paths on the VM are writable and persistent.
-- [x] Run the existing live bhavcopy/bootstrap verification from the VM/network context and clear the blocked item if it succeeds.
-- [x] Validate process bootstrap/restart behavior on the VM for the broker-connected services.
-- [x] Document VM deployment, secret handling, shadow onboarding, and crisis/kill-switch procedures.
+- [x] Confirm the exact Breeze env file path on the Google VM and lock down file permissions for the fallback path.
+- [x] Verify the required Breeze variables load correctly in the fallback VM runtime.
+- [x] Verify server clock, timezone, and market-session assumptions are correct for IST-sensitive workflows on the VM.
+- [x] Dry-run Breeze authentication and session creation from the VM fallback path.
+- [x] Prove quote connectivity from the VM during market hours as baseline evidence.
+- [x] Install and validate WireGuard between the local machine and the VM static-IP gateway.
+- [x] Verify local static-IP egress with `scripts/verify_static_ip_egress.sh` and local broker preflight.
+- [x] Verify local Breeze auth-check and targeted bootstrap smokes through the tunnel.
+- [ ] Capture a persisted market-hours `shadow-observe` run from the local machine through the tunnel.
+- [x] Verify durable audit, logs, and data output paths on the VM are writable and persistent for rollback use.
+- [x] Validate process bootstrap/restart behavior on the VM for the broker-connected fallback services.
+- [x] Document VM deployment, secret handling, tunnel verification, shadow onboarding, and crisis/kill-switch procedures.
 - [x] Run a non-live kill-switch drill from the VM and capture the resulting audit trail.
 
 ### Exit Criteria
 
-- [x] Breeze authentication and quote connectivity are stable from the VM.
-- [ ] Quote polling, reconnect, and restart behavior are understood and repeatable from persisted VM evidence.
-- [x] VM write paths for audit/data/logs are confirmed durable.
-- [x] The bhavcopy/bootstrap verification is either completed or explicitly re-scoped with evidence.
-- [x] Operator runbooks exist for VM setup, shadow mode, and emergency shutdown.
+- [x] Breeze authentication and quote connectivity are stable from the local machine through the VM static-IP egress path.
+- [ ] Quote polling, reconnect, and restart behavior are understood and repeatable from persisted local-through-tunnel evidence.
+- [x] VM write paths for audit/data/logs are confirmed durable for fallback use.
+- [x] Public-data bhavcopy/bootstrap no longer depends on the VM.
+- [x] Operator runbooks exist for VM setup, tunnel verification, shadow mode, and emergency shutdown.
 
 ### Current Evidence
 
@@ -52,7 +55,22 @@ strategy is promoted beyond local simulation.
 - [x] Fresh-process broker auth-checks succeeded after the kill drill, proving restart/bootstrap recovery in practice.
 - [x] VM bhavcopy bootstrap succeeded for `2026-04-01` and `2026-04-02`, ingesting 5,095 rows into `data/phase0_bhavcopy_smoke_fix`.
 - [x] An after-hours VM dry run of `scripts/run_shadow_quote_observation.sh` succeeded with 3/3 quote polls and persisted `data/shadow/shadow-quote-observe-20260403T111632Z.json`.
-- [ ] The only remaining Phase 0 evidence gap is a persisted market-hours `shadow-observe` run; the current readiness tool is polling-based rather than websocket-based.
+- [x] Local full-tunnel WireGuard egress now reaches the VM static IP (`<vm-static-ip>`) with stable handshakes.
+- [x] Local preflight and `auth-check` now succeed through the tunnel using the iMac runtime.
+- [x] Local targeted equity smoke verification succeeded for `RELIANCE`.
+- [x] Local targeted options smoke verification succeeded for `NIFTY 2026-04-07 20200 CE`.
+- [x] A local after-hours dry run of `scripts/run_shadow_quote_observation.sh` succeeded with 4/4 quote polls and persisted `data/shadow/shadow-quote-observe-20260403T150649Z.json`.
+- [ ] The remaining notable Phase 0 evidence gap on the new local-through-tunnel path is a persisted market-hours local `shadow-observe` run.
+
+### Lessons learned
+
+- A healthy WireGuard handshake and correct public egress IP are necessary but
+  **not sufficient**. The VM gateway also needs host-firewall `UDP/51820` and a
+  TCP MSS clamp on forwarded SYN packets, or larger broker responses can stall.
+- For local broker runs, a durable `BREEZE_SESSION_TOKEN` is safer than relying
+  only on the short-lived `BREEZE_API_SESSION` exchange.
+- On macOS, first bring-up should use the bootstrap WireGuard profile before the
+  full-tunnel one to avoid temporarily blackholing normal internet access.
 
 ## Phase 1 - Shadow Execution and Broker-Truth Calibration
 

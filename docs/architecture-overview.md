@@ -1,6 +1,8 @@
 # Architecture Overview
 
-Light is a quantitative research and deployment platform for Indian equity and index-options markets (NSE/BSE/NFO), targeting the ICICI Breeze API for live execution and VM-side market-data collection.
+Light is a quantitative research and deployment platform for Indian equity and
+index-options markets (NSE/BSE/NFO), targeting the ICICI Breeze API for live
+execution and static-IP broker egress through a lightweight GCP VM.
 
 ## Design Principles
 
@@ -13,12 +15,25 @@ Light is a quantitative research and deployment platform for Indian equity and i
 ## Deployment Model
 
 - **Local research machine** keeps the canonical git clone and remains the source
-  of truth for commits, reviews, and backtests.
-- **GCP collector VM** hosts a copied `~/Light` checkout with Breeze credentials
-  and the whitelisted static IP; it does not need GitHub auth.
-- **Data moves VM → local** through the repository sync wrappers so local
-  research uses the same canonical Parquet and instrument-master files that the
-  VM generated.
+  of truth for commits, reviews, public-data pulls, and backtests.
+- **GCP static-IP VM** runs WireGuard and preserves the whitelisted IP for
+  ICICI/Breeze traffic. A copied `~/Light` checkout can remain there as a
+  rollback path, but it is no longer the default compute host.
+- **Broker-connected commands execute locally** and egress through the VM over
+  WireGuard, while public historical ingestion remains local and untunneled.
+- **`scripts/sync_gcp_data.sh` is fallback-only** for cases where a VM-side run
+  was still required.
+
+## Operational Notes
+
+- The VM gateway is not just "WireGuard up". Correct operation also depends on
+  GCP `UDP/51820`, the VM host firewall allow rule, and TCP MSS clamping on the
+  forwarded path.
+- The local broker runtime should prefer a durable `BREEZE_SESSION_TOKEN`
+  whenever possible. `BREEZE_API_SESSION` remains useful for interactive
+  re-authentication, but the session token is the safer local steady state.
+- On macOS, the first tunnel bring-up should use the bootstrap profile before
+  the full-tunnel profile is enabled.
 
 ## System Layers
 

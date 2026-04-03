@@ -15,8 +15,8 @@ outcomes.
 
 Do not start shadow onboarding until Phase 0 is complete:
 
-- VM preflight passes
-- Breeze auth-check succeeds
+- local preflight passes with expected static-IP egress
+- local Breeze auth-check succeeds through the tunnel
 - at least one clean market-hours `shadow-observe` report exists
 - audit/data/log paths are durable
 - kill-switch drill is documented and tested
@@ -35,9 +35,10 @@ Do not start shadow onboarding until Phase 0 is complete:
 
 ### 1. Before market open
 
-- confirm the VM remains preflight-clean
-- confirm credentials are still valid
-- run `scripts/run_shadow_quote_observation.sh --symbol RELIANCE --duration-seconds 300 --poll-interval-seconds 15 --json` if the VM or broker session was restarted since the last clean session
+- confirm the VM gateway is reachable
+- confirm the WireGuard session is up and `scripts/verify_static_ip_egress.sh` matches the VM static IP
+- confirm the local secure env file still contains a valid `BREEZE_SESSION_TOKEN`
+- run `scripts/run_shadow_quote_observation.sh --symbol RELIANCE --duration-seconds 300 --poll-interval-seconds 15 --json` if the local broker session or tunnel was restarted since the last clean session
 - confirm the planned symbols and strategies for the day
 - confirm audit storage is available
 
@@ -55,7 +56,12 @@ scripts/run_shadow_quote_observation.sh \
 
 It is deliberately polling-based, not websocket-based. Use it to collect
 quote freshness and local staleness evidence, and to prove that live quotes can
-still seed the paper/shadow path before strategy-level shadow calibration.
+still seed the paper/shadow path before strategy-level shadow calibration while
+the broker traffic is egressing through the VM static IP.
+
+If the tunnel egress IP is correct but quote requests stall, treat that as a
+gateway transport issue first (host firewall / TCP MSS clamp), not an automatic
+credential-expiry signal.
 
 ### 2. During the session
 

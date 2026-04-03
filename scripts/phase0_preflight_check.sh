@@ -7,6 +7,9 @@ REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 source "$REPO_ROOT/scripts/_light_runtime.sh"
 
 EXPECTED_TZ="${LIGHT_EXPECTED_TIMEZONE:-Asia/Kolkata}"
+EXPECTED_EGRESS_IP="${LIGHT_EXPECTED_EGRESS_IP:-}"
+REQUIRE_STATIC_IP_EGRESS="${LIGHT_REQUIRE_STATIC_IP_EGRESS:-0}"
+WIREGUARD_INTERFACE="${LIGHT_WIREGUARD_INTERFACE:-}"
 DATA_DIR="${LIGHT_DATA_DIR:-$REPO_ROOT/data}"
 AUDIT_DIR="${LIGHT_AUDIT_DIR:-$REPO_ROOT/data/audit}"
 LOG_DIR="${LIGHT_LOG_DIR:-$REPO_ROOT/logs/audit}"
@@ -105,6 +108,44 @@ check_writable_path() {
   fi
 }
 
+check_static_ip_egress() {
+  if [[ "$REQUIRE_STATIC_IP_EGRESS" != "1" && -z "$EXPECTED_EGRESS_IP" && -z "$WIREGUARD_INTERFACE" ]]; then
+    warn "Static-IP egress check not requested; skipping"
+    return
+  fi
+
+  if [[ "$REQUIRE_STATIC_IP_EGRESS" == "1" && -z "$EXPECTED_EGRESS_IP" ]]; then
+    fail "LIGHT_REQUIRE_STATIC_IP_EGRESS=1 requires LIGHT_EXPECTED_EGRESS_IP"
+    return
+  fi
+
+  local egress_output
+  local egress_error
+  egress_output="$(mktemp "${TMPDIR:-/tmp}/light-egress-check.XXXXXX")"
+  egress_error="$(mktemp "${TMPDIR:-/tmp}/light-egress-check.XXXXXX")"
+  trap 'rm -f "$egress_output" "$egress_error"' RETURN
+
+  local cmd=("$REPO_ROOT/scripts/verify_static_ip_egress.sh")
+  if [[ -n "$EXPECTED_EGRESS_IP" ]]; then
+    cmd+=(--expected-ip "$EXPECTED_EGRESS_IP")
+  fi
+  if [[ -n "$WIREGUARD_INTERFACE" ]]; then
+    cmd+=(--interface "$WIREGUARD_INTERFACE")
+  fi
+
+  if "${cmd[@]}" >"$egress_output" 2>"$egress_error"; then
+    pass "Static-IP egress check succeeded"
+    sed 's/^/  /' "$egress_output"
+  else
+    fail "Static-IP egress check failed"
+    sed 's/^/  /' "$egress_error" >&2 || true
+    sed 's/^/  /' "$egress_output" >&2 || true
+  fi
+
+  rm -f "$egress_output" "$egress_error"
+  trap - RETURN
+}
+
 run_auth_check() {
   local auth_output
   local auth_error
@@ -160,6 +201,7 @@ check_env_file_permissions
 check_writable_path "$DATA_DIR"
 check_writable_path "$AUDIT_DIR"
 check_writable_path "$LOG_DIR"
+check_static_ip_egress
 run_auth_check
 
 if (( FAILURES > 0 )); then

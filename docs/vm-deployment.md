@@ -1,13 +1,15 @@
-# VM Deployment Guide
+# VM Static-IP Egress Guide
 
-This guide covers the Phase 0 setup for running Light against Breeze from the
-Google VM. It is intentionally operational: the goal is to make the VM
-repeatable, auditable, and safe before any strategy reaches live capital.
+This guide covers the Phase 0 setup for using the Google VM as a lightweight
+static-IP egress gateway for Light. The goal is to keep routine compute on the
+local machine while preserving the VM's whitelisted public IP for ICICI/Breeze
+traffic.
 
 ## 1. VM baseline
 
-- Use a dedicated Linux VM for broker-connected jobs.
-- Install Python 3.11+, `uv`, and the repo checkout.
+- Use a dedicated Linux VM with the whitelisted public IP.
+- Install WireGuard plus a minimal Python/Light runtime so the VM can still act
+  as a broker fallback host if the tunnel path is unavailable.
 - Preferred setup is a broker-enabled environment install with `uv`, but the VM
   can also operate from a repo-local `.venv` in a copied source tree.
 
@@ -22,16 +24,18 @@ the wrapper scripts now fall back to `./.venv/bin/python` when global `uv` is
 not installed.
 
 - Set the VM timezone to `Asia/Kolkata` and keep NTP enabled.
-- Keep the repo, data, and logs on persistent disk.
+- Keep `/etc/wireguard`, the repo fallback checkout, and any audit/log paths on
+  persistent disk.
 
 ## 2. Recommended filesystem layout
 
 The exact paths can vary, but keep the shape consistent:
 
 ```text
-/home/light/Light/              # repo checkout
+/home/light/Light/              # optional fallback repo checkout
 /home/light/.config/light/      # user-scoped secrets
 /etc/light/                     # system-scoped secrets (optional)
+/etc/wireguard/                 # WireGuard gateway configuration
 /home/light/Light/data/         # canonical data + durable audit
 /home/light/Light/logs/audit/   # Breeze request/response audit
 ```
@@ -39,9 +43,91 @@ The exact paths can vary, but keep the shape consistent:
 If a system-wide env file is used, prefer `/etc/light/breeze.env`. Otherwise the
 user-scoped default is `~/.config/light/breeze.env`.
 
-## 3. Install Breeze credentials
+## 3. Configure WireGuard egress
 
-The safest default on the VM is to create a non-repo env file with locked-down
+First, on the local machine, generate a client keypair outside the repo:
+
+```bash
+scripts/generate_wireguard_client_keys.sh
+```
+
+Copy the printed client public key, then SSH to the VM and configure the
+gateway:
+
+```bash
+sudo WG_CLIENT_PUBLIC_KEY='<client-public-key>' \
+  WG_CLIENT_SOURCE_CIDR='<your-public-ip>/32' \
+  scripts/setup_wireguard_gateway.sh
+```
+
+If `ufw` is active on the VM, the gateway script now opens `UDP/51820` there as
+well. Pass `WG_CLIENT_SOURCE_CIDR` so the host firewall rule stays pinned to the
+same public `/32` you allow in GCP.
+
+The gateway script also installs a TCP MSS clamp on forwarded SYN packets. This
+prevents PMTU blackholes where the tunnel handshakes successfully but larger
+broker responses, such as quote payloads, stall or reset over the full tunnel.
+
+The gateway script prints the server public key. Back on the local machine,
+render a bootstrap config first:
+
+```bash
+WG_SERVER_PUBLIC_KEY='<server-public-key>' \
+WG_ENDPOINT='<vm-public-ip>:51820' \
+scripts/render_wireguard_client_config.sh --bootstrap
+```
+
+On macOS, Homebrew `wg-quick` requires the config filename itself to map to a
+valid WireGuard interface name (max 15 characters before `.conf`). The bootstrap
+mode automatically chooses a short filename and limits `AllowedIPs` to
+`10.44.0.0/24`, so you can prove handshake and reachability without moving your
+default route into the tunnel.
+
+By default the renderer writes:
+
+- bootstrap profile: `~/.config/light/wireguard/light-static-bs.conf`
+- full-tunnel profile: `~/.config/light/wireguard/light-static-ip.conf`
+
+After the bootstrap handshake is confirmed, render the full-tunnel profile:
+
+```bash
+WG_SERVER_PUBLIC_KEY='<server-public-key>' \
+WG_ENDPOINT='<vm-public-ip>:51820' \
+scripts/render_wireguard_client_config.sh
+```
+
+Import or activate the generated config in your WireGuard client, then verify:
+
+```bash
+LIGHT_EXPECTED_EGRESS_IP=<vm-static-ip> scripts/verify_static_ip_egress.sh
+```
+
+Do not use the full-tunnel profile as the first bring-up on macOS. If the
+default route flips before the handshake is proven, the Mac can temporarily lose
+internet connectivity until the interface is brought down again.
+
+Typical manual bring-up sequence on macOS:
+
+```bash
+export PATH="/usr/local/bin:$PATH"
+
+sudo wg-quick up "$HOME/.config/light/wireguard/light-static-bs.conf"
+# verify handshake / reachability first
+sudo wg-quick down "$HOME/.config/light/wireguard/light-static-bs.conf"
+
+sudo wg-quick up "$HOME/.config/light/wireguard/light-static-ip.conf"
+```
+
+Keep the repo checkout on the VM only as a rollback path while the tunnelled
+local model is being proven.
+
+## 4. Install Breeze credentials
+
+The preferred steady-state is to keep Breeze credentials on the local machine
+under the same secure env-file model already used in Light. Keep VM-side
+credentials only if you want an emergency fallback path.
+
+The safest default is to create a non-repo env file with locked-down
 permissions:
 
 ```bash
@@ -66,11 +152,20 @@ Required values:
 - `BREEZE_API_SECRET`
 - at least one of `BREEZE_SESSION_TOKEN` or `BREEZE_API_SESSION`
 
-## 4. Run the Phase 0 preflight
+For local broker commands over the tunnel, prefer keeping both when available:
 
-From the repo root on the VM:
+- `BREEZE_API_SESSION` is still useful for interactive re-auth flows.
+- `BREEZE_SESSION_TOKEN` is the preferred durable credential once it has been
+  minted from a working Breeze auth path, because it lets Light seed the broker
+  client directly without repeating the more brittle session-exchange step.
+
+## 5. Run the Phase 0 preflight
+
+From the repo root on the local machine after WireGuard is active:
 
 ```bash
+LIGHT_REQUIRE_STATIC_IP_EGRESS=1 \
+LIGHT_EXPECTED_EGRESS_IP=<vm-static-ip> \
 scripts/phase0_preflight_check.sh
 ```
 
@@ -80,13 +175,13 @@ The preflight currently checks:
 - timezone / NTP status when `timedatectl` is available
 - env-file permissions when `BREEZE_ENV_FILE` is set
 - data, audit, and log path writability
-- broker auth and a live test quote via:
+- broker auth and a live test quote via the current egress path:
 
 ```bash
 uv run --extra broker python -m light.execution auth-check --json
 ```
 
-If the VM is using a repo-local virtualenv instead of global `uv`:
+If you need the older VM-resident fallback path instead:
 
 ```bash
 .venv/bin/python -m light.execution auth-check --json
@@ -98,7 +193,7 @@ If you want to test a different quote:
 PHASE0_QUOTE_SYMBOL=INFY PHASE0_QUOTE_EXCHANGE=NSE scripts/phase0_preflight_check.sh
 ```
 
-## 5. Smoke-test broker connectivity directly
+## 6. Smoke-test broker connectivity directly
 
 The auth-check command is the fastest direct broker validation:
 
@@ -122,10 +217,30 @@ This verifies:
 - a live quote can be fetched
 - connect and quote latencies are visible in the output
 
-## 6. Run a small bootstrap smoke verification
+Run it locally while the tunnel is up. If you must fall back to the VM, keep the
+same command shape there and treat the result as rollback-only evidence.
+
+## 6a. Lessons learned from the rollout
+
+- If the tunnel handshakes but your Mac loses general internet on first bring-up,
+  bring the interface down and retry with the bootstrap profile first.
+- If the tunnel handshakes and `scripts/verify_static_ip_egress.sh` shows the VM
+  IP, but broker quote requests still stall, inspect **three** things before
+  blaming Breeze credentials:
+  - GCP ingress rule for `UDP/51820`
+  - VM host firewall (`ufw`) allow rule for `UDP/51820`
+  - VM TCP MSS clamp on forwarded SYN packets
+- A healthy local broker path should be proven with all of:
+  - static-IP egress verification
+  - `auth-check`
+  - targeted equity/options smokes
+  - a persisted `shadow-observe` report
+
+## 7. Run a small bootstrap smoke verification
 
 After auth-check passes, prove that Light can also ingest and write a small
-real-data sample from the VM.
+real-data sample from the local machine while broker traffic egresses through
+the VM static IP.
 
 ### Equity smoke run
 
@@ -164,7 +279,7 @@ The verification CLI now fails when it ingests zero bars, even if a broader
 options scan was allowed to skip empty contracts. For options readiness, prefer
 targeting a known liquid contract instead of relying on the first listed strike.
 
-## 7. Run a short shadow quote observation
+## 8. Run a short shadow quote observation
 
 Before closing Phase 0, capture a short market-hours quote observation window:
 
@@ -177,14 +292,15 @@ scripts/run_shadow_quote_observation.sh \
 ```
 
 This command is intentionally polling-based. It does **not** use the current
-`subscribe_quotes()` placeholder; instead it proves that the VM can repeatedly
-fetch live quotes, seed the shadow path, and persist a JSON summary under
-`data/shadow/` while durable audit continues under `data/audit/`.
+`subscribe_quotes()` placeholder; instead it proves that the local machine can
+repeatedly fetch live quotes through the VM static IP, seed the shadow path, and
+persist a JSON summary under `data/shadow/` while durable audit continues under
+`data/audit/`.
 
 Treat repeated local stale episodes, repeated quote failures, or zero
 successful quotes as a Phase 0 stop condition.
 
-## 8. Kill-switch CLI for drills
+## 9. Kill-switch CLI for drills
 
 For non-live operational drills, use the new top-level kill CLI in paper mode:
 
@@ -229,22 +345,29 @@ uv run --extra broker python -m light.kill trigger \
   --env-file /etc/light/breeze.env
 ```
 
-## 9. Phase 0 exit evidence
+## 10. Phase 0 exit evidence
 
-Do not treat the VM as ready until you have captured evidence for:
+Do not treat the local-through-tunnel broker path as ready until you have
+captured evidence for:
 
-- successful auth-check output
-- successful bootstrap smoke-verification output
-- preflight pass output
-- a persisted market-hours `shadow-observe` report from the VM
+- successful local auth-check output with the expected egress IP
+- successful local bootstrap smoke-verification output
+- preflight pass output with `LIGHT_REQUIRE_STATIC_IP_EGRESS=1`
+- a persisted market-hours `shadow-observe` report from the local machine
 - a persisted kill-switch drill in the durable audit path
-- successful bhavcopy/bootstrap smoke verification from the VM
+- documented WireGuard gateway/client setup
 - documented restart/recovery procedure
 
-## 10. What comes after this
+If tunnel handshakes succeed but quote requests stall, inspect the VM for a
+missing host-firewall UDP allow rule or a missing TCP MSS clamp rule before
+debugging Breeze credentials again.
 
-Once the VM is preflight-clean:
+Keep the VM-direct path available as rollback until those items are proven.
+
+## 11. What comes after this
+
+Once the local-through-tunnel path is preflight-clean:
 
 1. move to `docs/shadow-onboarding.md`
-2. run shadow execution on live quotes
+2. run shadow execution on live quotes from the local machine
 3. collect latency, reject, and calibration evidence before paper promotion

@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+import light.data.breeze_historical as breeze_historical
 from light.core.errors import BrokerError
 from light.execution.shadow_observe import run_shadow_quote_observation
 
@@ -57,6 +58,23 @@ class FakeAdapter:
 
     def disconnect(self) -> None:
         self.disconnected = True
+
+
+@pytest.fixture(autouse=True)
+def isolate_default_breeze_env_files(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+) -> None:
+    monkeypatch.setattr(
+        breeze_historical,
+        "DEFAULT_BREEZE_USER_ENV_FILE",
+        tmp_path / "missing-user-breeze.env",
+    )
+    monkeypatch.setattr(
+        breeze_historical,
+        "DEFAULT_BREEZE_ENV_FILE",
+        tmp_path / "missing-system-breeze.env",
+    )
 
 
 def _environ() -> dict[str, str]:

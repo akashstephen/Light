@@ -36,6 +36,9 @@ class TestTradingDay:
     def test_official_cm_trading_day_is_not_blocked_by_stale_holiday(self) -> None:
         assert is_trading_day(datetime.date(2026, 4, 2))
 
+    def test_special_live_trading_weekend_is_allowed(self) -> None:
+        assert is_trading_day(datetime.date(2024, 3, 2))
+
     def test_saturday_is_not_trading_day(self) -> None:
         assert not is_trading_day(datetime.date(2026, 1, 3))
 
@@ -47,6 +50,18 @@ class TestTradingDay:
 
     def test_independence_day_is_not_trading_day(self) -> None:
         assert not is_trading_day(datetime.date(2026, 8, 15))
+
+    def test_special_holiday_2024_is_not_trading_day(self) -> None:
+        assert not is_trading_day(datetime.date(2024, 1, 22))
+
+    def test_annual_bank_closing_2024_is_not_treated_as_cm_holiday(self) -> None:
+        assert is_trading_day(datetime.date(2024, 4, 1))
+
+    def test_ramadan_eid_2025_is_not_trading_day(self) -> None:
+        assert not is_trading_day(datetime.date(2025, 3, 31))
+
+    def test_annual_bank_closing_2025_is_not_treated_as_cm_holiday(self) -> None:
+        assert is_trading_day(datetime.date(2025, 4, 1))
 
     def test_ram_navami_uses_official_2026_cm_date(self) -> None:
         assert not is_trading_day(datetime.date(2026, 3, 26))

@@ -1,3 +1,8 @@
+<!--
+Copyright 2026 Akash Stephen
+SPDX-License-Identifier: Apache-2.0
+-->
+
 # Configuration Reference
 
 Light uses TOML configuration files. The default configuration is at `config/default.toml`, with test overrides in `config/test.toml`.

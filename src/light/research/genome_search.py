@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Alpha genome search — evolutionary strategy discovery.
 
 Represents trading strategies as 6-gene genomes and uses evolutionary

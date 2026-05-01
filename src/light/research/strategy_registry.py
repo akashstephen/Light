@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Strategy registry — tracks strategy lifecycle from research to live.
 
 Each strategy links to a promoted hypothesis and has its own lifecycle:

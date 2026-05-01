@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Bootstrap Light's options master from ICICI Direct SecurityMaster.zip."""
 
 from __future__ import annotations

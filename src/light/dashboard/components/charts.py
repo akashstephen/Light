@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Reusable Plotly chart builder functions for the Light dashboard."""
 
 from __future__ import annotations

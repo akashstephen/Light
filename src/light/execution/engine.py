@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Execution Engine — orchestrates the live/paper trading pipeline (M-15).
 
 Signal → risk check → order submission → fill → position update → alerts.

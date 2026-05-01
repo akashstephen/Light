@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Kill switch — emergency position flattening within 30 seconds."""
 
 from __future__ import annotations

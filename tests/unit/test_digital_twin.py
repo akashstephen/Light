@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for Market Digital Twin (M-29).
 
 Validates fill model, replay engine, Monte Carlo paths,

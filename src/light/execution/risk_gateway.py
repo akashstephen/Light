@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Risk Gateway — pre-trade risk checks before order submission (M-13)."""
 
 from __future__ import annotations

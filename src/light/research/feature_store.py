@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Feature store — pre-computed feature library.
 
 Computes and caches features (momentum, volatility, etc.) as Parquet files.

@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Position Tracker — maintains internal position state with reconciliation.
 
 Tracks positions via the shared accounting ledger, supports EOD reconciliation

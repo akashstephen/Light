@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Breeze adapter — ICICI Direct broker integration.
 
 Wraps breeze-connect behind BrokerInterfaceProtocol so no broker-specific

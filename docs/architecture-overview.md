@@ -1,3 +1,8 @@
+<!--
+Copyright 2026 Akash Stephen
+SPDX-License-Identifier: Apache-2.0
+-->
+
 # Architecture Overview
 
 Light is a quantitative research and deployment platform for Indian equity and

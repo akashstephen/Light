@@ -1,3 +1,8 @@
+<!--
+Copyright 2026 Akash Stephen
+SPDX-License-Identifier: Apache-2.0
+-->
+
 # Backtest & Research Modules
 
 Module reference for the Light platform's backtesting, walk-forward validation,

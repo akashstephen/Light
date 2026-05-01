@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Black-Scholes-Merton options Greeks engine.
 
 Vectorised NumPy implementation targeting <2 s for 10 000 contracts.

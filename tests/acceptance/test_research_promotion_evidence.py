@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Acceptance coverage for governed research promotion evidence."""
 
 from __future__ import annotations

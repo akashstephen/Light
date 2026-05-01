@@ -1,3 +1,8 @@
+<!--
+Copyright 2026 Akash Stephen
+SPDX-License-Identifier: Apache-2.0
+-->
+
 # Light
 
 A quantitative research and deployment platform for Indian equity and index-options markets (NSE/BSE/NFO).
@@ -137,4 +142,4 @@ See [Getting Started](docs/getting-started.md) for a full tutorial including you
 
 ## License
 
-Private repository.
+Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) for details.

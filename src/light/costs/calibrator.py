@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Online cost calibrator — learns true trading costs from fills.
 
 Maintains per-instrument, per-time-bucket cost models that update from

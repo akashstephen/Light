@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """CLI-friendly bootstrap for historical Breeze options ingestion."""
 
 from __future__ import annotations

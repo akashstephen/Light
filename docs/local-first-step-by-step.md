@@ -1,3 +1,8 @@
+<!--
+Copyright 2026 Akash Stephen
+SPDX-License-Identifier: Apache-2.0
+-->
+
 # Local-First Step-by-Step Runbook
 
 This is the single end-to-end checklist for running Light in the current

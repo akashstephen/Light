@@ -1,3 +1,8 @@
+<!--
+Copyright 2026 Akash Stephen
+SPDX-License-Identifier: Apache-2.0
+-->
+
 # Action Plan
 
 > Purpose: phased operator checklist for the next stage of Light now that Breeze

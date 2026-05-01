@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Dark theme, color palette, and layout constants for the Light dashboard."""
 
 from __future__ import annotations

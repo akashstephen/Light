@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Exposure monitoring for portfolio risk management.
 
 Tracks gross, net, per-sector, and per-stock exposure limits

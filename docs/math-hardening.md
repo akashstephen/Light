@@ -1,3 +1,8 @@
+<!--
+Copyright 2026 Akash Stephen
+SPDX-License-Identifier: Apache-2.0
+-->
+
 # Math Hardening: Changes, Citations & Reasoning
 
 This document details every mathematical change being made to the Light platform,

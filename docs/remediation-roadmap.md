@@ -1,3 +1,8 @@
+<!--
+Copyright 2026 Akash Stephen
+SPDX-License-Identifier: Apache-2.0
+-->
+
 # Ranked Remediation Roadmap (2026-03-31)
 
 This roadmap turns the adversarial system audit into an execution plan. Its goal

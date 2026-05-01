@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Historical Breeze OHLCV ingestion into Light's canonical equity layout."""
 
 from __future__ import annotations

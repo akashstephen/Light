@@ -1,3 +1,8 @@
+<!--
+Copyright 2026 Akash Stephen
+SPDX-License-Identifier: Apache-2.0
+-->
+
 # Shadow Onboarding Guide
 
 This document describes the first broker-truth phase after VM readiness. The

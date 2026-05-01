@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """All shared types used across Light modules.
 
 Every dataclass that crosses a module boundary lives here.

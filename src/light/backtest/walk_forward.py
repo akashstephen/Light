@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Walk-forward validation — out-of-sample testing framework.
 
 Splits data into rolling train/test windows, runs backtest on each,

@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for Intraday Data Pipeline (M-26).
 
 Validates bar storage, gap detection, session boundaries,

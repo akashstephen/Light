@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for math hardening changes (Groups 1-8).
 
 Validates all numerical fixes and principled scoring redesigns documented

@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Paper broker — simulated broker for testing and paper trading."""
 
 from __future__ import annotations

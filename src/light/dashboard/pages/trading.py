@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Trading Monitor — live positions, orders, candlestick & PnL view."""
 
 from __future__ import annotations

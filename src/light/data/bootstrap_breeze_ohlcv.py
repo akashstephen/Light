@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """CLI-friendly bootstrap for historical Breeze equity OHLCV ingestion."""
 
 from __future__ import annotations

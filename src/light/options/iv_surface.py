@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Implied-volatility surface construction and analysis.
 
 Fits SVI (Stochastic Volatility Inspired) parameterisation to per-strike

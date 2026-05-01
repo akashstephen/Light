@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Strategies Overview — multi-page Dash page for strategy monitoring."""
 
 from __future__ import annotations

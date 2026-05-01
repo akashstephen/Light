@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 from light.core.accounting import PortfolioLedger
 from light.core.config import LightConfig, load_config
 from light.core.constants import IST, MARKET_CLOSE, MARKET_OPEN, NSE_HOLIDAYS

@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Exception hierarchy for Light.
 
 All Light exceptions inherit from LightError.

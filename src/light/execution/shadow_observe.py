@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Shadow quote observation tooling for VM readiness and shadow onboarding."""
 
 from __future__ import annotations

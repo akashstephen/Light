@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Risk Monitor — real-time exposure, correlation, and drawdown dashboard."""
 
 from __future__ import annotations

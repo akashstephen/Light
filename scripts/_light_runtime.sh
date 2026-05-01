@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
+
 resolve_breeze_env_file() {
   local default_user_env_file="${HOME}/.config/light/breeze.env"
   if [[ -n "${BREEZE_ENV_FILE:-}" ]]; then

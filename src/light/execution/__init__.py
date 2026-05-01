@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Execution layer — broker adapters and paper trading."""
 
 from light.execution.breeze_adapter import AuditLogger, BreezeAdapter, RateLimiter

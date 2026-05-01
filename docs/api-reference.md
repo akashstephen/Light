@@ -1,3 +1,8 @@
+<!--
+Copyright 2026 Akash Stephen
+SPDX-License-Identifier: Apache-2.0
+-->
+
 # API Reference
 
 Core shared types, protocols, configuration, errors, and constants used across all Light modules. These definitions live in `src/light/core/` and form the contract between every layer of the platform — data ingestion, backtesting, cost computation, strategy execution, and live trading.

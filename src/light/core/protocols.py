@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Protocol interfaces defining module boundaries.
 
 Every module-to-module dependency goes through a Protocol defined here.

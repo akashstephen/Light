@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 set -euo pipefail
 
 if [[ $# -lt 2 || $# -gt 4 ]]; then

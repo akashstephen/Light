@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for light.costs.engine — Indian market cost engine.
 
 Includes 5 manually calculated trade validations as required by M-04 spec.

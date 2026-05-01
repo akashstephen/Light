@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Bootstrap Light symbol metadata from ICICI Direct SecurityMaster.zip."""
 
 from __future__ import annotations

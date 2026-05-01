@@ -21,5 +21,12 @@
   "created_at": "2026-03-29T08:00:00Z",
   "updated_at": "2026-03-29T08:00:00Z",
   "author": "akash",
-  "tags": ["mean-reversion", "equity", "large-cap", "RSI"]
+  "tags": [
+    "mean-reversion",
+    "equity",
+    "large-cap",
+    "RSI"
+  ],
+  "license": "Apache-2.0",
+  "copyright": "Copyright 2026 Akash Stephen"
 }

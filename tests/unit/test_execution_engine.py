@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for the Execution Engine module (M-15)."""
 
 from __future__ import annotations

@@ -19,5 +19,11 @@
   "created_at": "2026-03-29T08:00:00Z",
   "updated_at": "2026-03-29T08:00:00Z",
   "author": "akash",
-  "tags": ["momentum", "equity", "nifty200"]
+  "tags": [
+    "momentum",
+    "equity",
+    "nifty200"
+  ],
+  "license": "Apache-2.0",
+  "copyright": "Copyright 2026 Akash Stephen"
 }

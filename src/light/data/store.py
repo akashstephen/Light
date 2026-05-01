@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """DataStore — read-only interface to cleaned market data.
 
 Backed by Parquet files organized as:

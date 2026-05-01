@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Hypothesis registry — manages pre-registration lifecycle.
 
 Stores hypothesis, experiment, and pre-registration records as JSON files

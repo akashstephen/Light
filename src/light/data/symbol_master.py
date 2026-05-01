@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Symbol master — canonical symbol identity and corporate actions.
 
 Provides ISIN-based symbol lookup, historical name resolution,

@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for the Order Manager module (M-10)."""
 
 from __future__ import annotations

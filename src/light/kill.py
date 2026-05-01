@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """CLI entry point for the emergency kill switch."""
 
 from __future__ import annotations

@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Intraday bar data pipeline.
 
 Ingests, stores, and serves 1-min / 5-min bar data for cash instruments and

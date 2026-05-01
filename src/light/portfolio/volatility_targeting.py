@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Volatility targeting - scale positions to hit a portfolio vol target."""
 
 from __future__ import annotations

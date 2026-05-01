@@ -30,6 +30,15 @@ data/operational/
 # Environment / secrets
 .env
 .env.*
+*.env
+!config/default.toml
+!config/test.toml
+credentials*
+secrets*
+*.key
+*.pem
+*.p12
+*.pfx
 
 # Testing
 .coverage

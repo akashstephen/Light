@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Multi-strategy portfolio with per-strategy capital allocation and accounting."""
 
 from __future__ import annotations

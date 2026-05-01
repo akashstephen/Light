@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Research Dashboard — backtest analytics with synthetic demo data."""
 
 from __future__ import annotations

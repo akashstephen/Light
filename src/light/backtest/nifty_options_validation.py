@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """CLI-friendly infrastructure validation backtest for synced Nifty options."""
 
 from __future__ import annotations

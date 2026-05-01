@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Intraday data pipeline — 1-min / 5-min bar ingestion and storage."""
 
 from light.intraday.pipeline import (

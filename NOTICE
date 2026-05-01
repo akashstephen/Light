@@ -1,0 +1,20 @@
+Light
+Copyright 2026 Akash Stephen
+
+This product includes software developed by Akash Stephen.
+
+Licensed under the Apache License, Version 2.0.
+See LICENSE for the full license text.
+
+Third-Party Components
+----------------------
+
+autoresearch-mlx/
+  MIT License
+  Copyright 2026 Andrej Karpathy & Trevin Peterson
+  See autoresearch-mlx/LICENSE
+
+autoresearch/
+  Upstream repository: https://github.com/karpathy/autoresearch
+  No license file present in upstream as of 2026.
+  Copyright Andrej Karpathy. All rights reserved by upstream author.

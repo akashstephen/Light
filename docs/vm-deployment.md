@@ -1,3 +1,8 @@
+<!--
+Copyright 2026 Akash Stephen
+SPDX-License-Identifier: Apache-2.0
+-->
+
 # VM Static-IP Egress Guide
 
 This guide covers the Phase 0 setup for using the Google VM as a lightweight

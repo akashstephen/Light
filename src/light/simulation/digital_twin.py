@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Market Digital Twin — replay engine, Monte Carlo paths, scenario library.
 
 Provides:

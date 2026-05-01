@@ -1,3 +1,8 @@
+<!--
+Copyright 2026 Akash Stephen
+SPDX-License-Identifier: Apache-2.0
+-->
+
 # LIGHT — Quantitative Research & Deployment Platform for Indian Markets
 
 ## Internal Architecture Blueprint v1.0

@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Live Trading Ops — M-16: GTT stops, stale quote detection, reconciliation.
 
 Extends the paper trading pipeline to live trading with real capital.

@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for ExecutionDashboard — execution/portfolio monitoring data layer."""
 
 from __future__ import annotations

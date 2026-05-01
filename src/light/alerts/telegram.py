@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Telegram alerting — sends trading alerts and accepts commands."""
 
 from __future__ import annotations

@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for durable research trial and promotion evidence persistence."""
 
 from __future__ import annotations

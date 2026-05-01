@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Universe manager — point-in-time index membership.
 
 Prevents survivorship bias by tracking historical index composition.

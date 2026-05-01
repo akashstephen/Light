@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """First honest backtest — Gate 2 acceptance tests.
 
 Verifies the fundamental correctness of the backtest engine:

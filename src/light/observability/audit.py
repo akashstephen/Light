@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Durable append-only audit log for live execution and recovery."""
 
 from __future__ import annotations

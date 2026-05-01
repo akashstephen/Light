@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for Options Greeks Engine (M-27).
 
 Validates Black-Scholes pricing, Greeks vs finite-difference,

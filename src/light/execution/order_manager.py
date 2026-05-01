@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Order Manager — tracks orders through a state machine with idempotency and audit log.
 
 Manages the lifecycle of every order from creation to terminal state.

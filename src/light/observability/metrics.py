@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Observability — M-25: Metrics collection and structured logging.
 
 Provides a metrics collection layer that aggregates system, strategy,

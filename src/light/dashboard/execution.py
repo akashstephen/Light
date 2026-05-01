@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Execution dashboard data layer — pure functions for portfolio monitoring."""
 
 from __future__ import annotations

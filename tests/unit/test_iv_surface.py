@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for IV Surface Constructor (M-28).
 
 Validates SVI fitting, surface construction, metrics extraction,

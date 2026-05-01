@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """System Health page — live infrastructure overview for the Light platform."""
 
 from __future__ import annotations

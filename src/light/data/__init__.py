@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Data ingestion and storage layer."""
 
 from light.data.ingester import BhavcopyDownloader, DataIngester

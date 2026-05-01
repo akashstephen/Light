@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Hypothesis discovery engine — autonomous hypothesis generation.
 
 Adapts the Karpathy autoresearch pattern: propose hypothesis, run

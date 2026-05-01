@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for the Position Tracker module (M-11)."""
 
 from __future__ import annotations

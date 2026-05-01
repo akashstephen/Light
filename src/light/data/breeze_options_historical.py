@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Historical Breeze options ingestion into Light's canonical options layout."""
 
 from __future__ import annotations

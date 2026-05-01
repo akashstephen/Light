@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Light Dashboard — main Dash application with multi-page routing."""
 
 from __future__ import annotations

@@ -1,3 +1,6 @@
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 """Postmortem registry — structured post-trade analysis documents.
 
 Each postmortem captures lessons from a trade sequence: what happened,

@@ -1,3 +1,8 @@
+<!--
+Copyright 2026 Akash Stephen
+SPDX-License-Identifier: Apache-2.0
+-->
+
 # Execution Layer Modules
 
 > Module reference for `light.execution` — the trading pipeline from signal intake through

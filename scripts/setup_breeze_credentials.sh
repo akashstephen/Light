@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+
+# Copyright 2026 Akash Stephen
+# SPDX-License-Identifier: Apache-2.0
+
 set -euo pipefail
 
 TARGET_FILE="${1:-${BREEZE_ENV_FILE:-$HOME/.config/light/breeze.env}}"

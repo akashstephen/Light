@@ -163,7 +163,7 @@ Key design decisions are documented in `docs/adr/`:
 
 ## Changelog
 
-See [CHANGELOG.md](CHANGELOG.md) for release history.
+See [CHANGELOG.md](docs/project/CHANGELOG.md) for release history.
 
 ## License
 

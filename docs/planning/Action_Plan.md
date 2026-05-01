@@ -60,7 +60,7 @@ the VM provides only the static-IP egress path and fallback host.
 - [x] Fresh-process broker auth-checks succeeded after the kill drill, proving restart/bootstrap recovery in practice.
 - [x] VM bhavcopy bootstrap succeeded for `2026-04-01` and `2026-04-02`, ingesting 5,095 rows into `data/phase0_bhavcopy_smoke_fix`.
 - [x] An after-hours VM dry run of `scripts/run_shadow_quote_observation.sh` succeeded with 3/3 quote polls and persisted `data/shadow/shadow-quote-observe-20260403T111632Z.json`.
-- [x] Local full-tunnel WireGuard egress now reaches the VM static IP (`<vm-static-ip>`) with stable handshakes.
+- [x] Local full-tunnel WireGuard egress now reaches the VM static IP (`<YOUR_VM_STATIC_IP>`) with stable handshakes.
 - [x] Local preflight and `auth-check` now succeed through the tunnel using the iMac runtime.
 - [x] Local targeted equity smoke verification succeeded for `RELIANCE`.
 - [x] Local targeted options smoke verification succeeded for `NIFTY 2026-04-07 20200 CE`.

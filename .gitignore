@@ -23,10 +23,8 @@ venv/
 CLAUDE.md
 
 # Data (local only — not committed)
-data/raw/
-data/clean/
-data/features/
-data/operational/
+data/
+!data/.gitkeep
 *.duckdb
 *.duckdb.wal
 

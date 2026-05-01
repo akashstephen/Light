@@ -169,7 +169,7 @@ export PATH="/usr/local/bin:/opt/homebrew/bin:$PATH"
 
 sudo wg-quick up "$HOME/.config/light/wireguard/light-static-ip.conf"
 
-LIGHT_EXPECTED_EGRESS_IP=<vm-static-ip> scripts/verify_static_ip_egress.sh
+LIGHT_EXPECTED_EGRESS_IP=<YOUR_VM_STATIC_IP> scripts/verify_static_ip_egress.sh
 ```
 
 If the full tunnel is not stable on first bring-up after a restart, bring it

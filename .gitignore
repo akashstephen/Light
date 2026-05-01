@@ -19,6 +19,9 @@ venv/
 *.swp
 *.swo
 
+# AI agent context files (may contain personal preferences)
+CLAUDE.md
+
 # Data (local only — not committed)
 data/raw/
 data/clean/

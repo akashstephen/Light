@@ -448,6 +448,92 @@ print(f"Total trades: {results.total_trades}")
 print(f"Total costs: ₹{results.total_costs:,.2f}")
 ```
 
+### Complete Strategy Example
+
+Here is a more realistic strategy that uses portfolio state for position sizing and respects the mode-agnostic contract:
+
+```python
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import numpy as np
+
+from light.core.types import Side, Signal, PortfolioState
+
+if TYPE_CHECKING:
+    import pandas as pd
+    from datetime import date
+
+
+class MomentumWithPositionSizing:
+    """20-day momentum with volatility-adjusted position sizing.
+
+    Uses the PortfolioState passed by the engine to size positions
+    based on current equity and target volatility.
+    """
+
+    def __init__(self, lookback: int = 20, target_vol: float = 0.15) -> None:
+        self.lookback = lookback
+        self.target_vol = target_vol
+
+    def on_data(
+        self,
+        symbol: str,
+        current_date: date,
+        history: pd.DataFrame,
+        portfolio: PortfolioState,
+    ) -> list[Signal]:
+        if len(history) < self.lookback + 5:
+            return []
+
+        closes = history["close"]
+        returns = closes.pct_change().dropna()
+
+        # 20-day momentum signal
+        momentum = closes.iloc[-1] / closes.iloc[-self.lookback] - 1
+
+        # Realized volatility for sizing
+        vol = returns.iloc[-self.lookback:].std() * np.sqrt(252)
+        if vol < 1e-12 or np.isnan(vol):
+            return []
+
+        # Volatility-adjusted position size
+        # Target: risk target_vol of equity on a 1-SD move
+        equity = portfolio.equity if portfolio else 1_000_000.0
+        risk_per_unit = vol * closes.iloc[-1]
+        target_risk = equity * self.target_vol
+        quantity = int(target_risk / risk_per_unit)
+
+        if quantity <= 0:
+            return []
+
+        # Current position
+        current_qty = portfolio.positions.get(symbol, {}).get("quantity", 0)
+
+        signals: list[Signal] = []
+        if momentum > 0.02 and current_qty <= 0:
+            signals.append(
+                Signal(
+                    symbol=symbol,
+                    side=Side.BUY,
+                    quantity=quantity,
+                    reason=f"momentum={momentum:.2%} vol={vol:.1%}",
+                )
+            )
+        elif momentum < -0.02 and current_qty >= 0:
+            signals.append(
+                Signal(
+                    symbol=symbol,
+                    side=Side.SELL,
+                    quantity=abs(current_qty) + quantity,
+                    reason=f"momentum={momentum:.2%} vol={vol:.1%}",
+                )
+            )
+
+        return signals
+```
+
 ### 4. Analyze Results
 
 ```python
@@ -502,7 +588,7 @@ Light/
 │   ├── dashboard/     # Dash/Plotly dashboard (6 pages)
 │   ├── observability/ # Metrics, logging, health checks
 │   └── ...            # See architecture-overview.md
-├── tests/             # Test suite (1085+ tests)
+├── tests/             # Test suite (1157+ tests)
 ├── config/            # TOML configuration
 ├── docs/              # Documentation (you are here)
 └── specs/             # Module specifications (33)

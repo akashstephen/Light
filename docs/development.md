@@ -232,3 +232,114 @@ git commit -m "feat(module): description"
 9. **Registry pattern** — JSON files in `registry/` subdirectories use auto-incrementing numeric IDs (`1.json`, `2.json`, etc.). Never assume ID format; always read from disk.
 
 10. **CI runs ruff on BOTH `src/` AND `tests/`** — Always check both locally before pushing. `TC003` (import from TYPE_CHECKING) applies to test files too.
+
+## Options & Intraday Conventions
+
+### Options Contract Identity
+
+Options are identified by `(underlying, expiry, strike, right)` tuples. Always use the canonical `ContractSpec` from `light.core.types` rather than raw tuples:
+
+```python
+from light.core.types import ContractSpec
+
+spec = ContractSpec(
+    underlying="NIFTY",
+    expiry=date(2026, 4, 10),
+    strike=20200,
+    right="CE",
+)
+```
+
+### Greeks Aggregation
+
+Portfolio-level Greeks must account for position sign (long = positive, short = negative) and contract multiplier:
+
+```python
+# Correct — signed aggregation
+portfolio_delta = sum(
+    pos.quantity * pos.multiplier * greeks.delta
+    for pos, greeks in zip(positions, greeks_list)
+)
+
+# Wrong — ignores short positions
+portfolio_delta = sum(g.delta for g in greeks_list)
+```
+
+### Near-Expiry NaN Handling
+
+The Greeks engine returns `NaN` with explicit flags for near-expiry contracts. Never silently ignore these:
+
+```python
+from math import isnan
+
+greeks = engine.compute(spec)
+if greeks.nan_flags:
+    logger.warning(f"NaN Greeks for {spec}: {greeks.nan_flags}")
+    # Skip signal or use fallback logic
+```
+
+### Intraday Bar Boundaries
+
+The intraday pipeline uses explicit session boundaries. Bars straddling a session boundary are split:
+
+| Session | Start | End | Bars |
+|---------|-------|-----|------|
+| Pre-open | 9:00 | 9:14 | Optional |
+| Normal | 9:15 | 15:30 | Primary |
+| Post-close | 15:40 | 15:59 | Optional |
+
+```python
+from light.intraday.pipeline import SessionType
+
+# Only generate signals during normal session
+if pipeline.current_session() != SessionType.NORMAL:
+    return []
+```
+
+### Digital Twin Replay
+
+When using the digital twin for paper simulation, always seed with historical quotes before starting replay:
+
+```python
+twin = DigitalTwin(quote_history=df)
+twin.seed_initial_quotes()  # Required before first stream() call
+for event in twin.stream():
+    ...
+```
+
+### Weekly Options Rollover
+
+The intraday pipeline auto-detects the nearest weekly expiry. For strategies that hold across rollover, handle the transition explicitly:
+
+```python
+if pipeline.is_rollover_day():
+    # Close old contract, open new contract
+    old_contract = pipeline.current_contract("NIFTY")
+    new_contract = pipeline.next_contract("NIFTY")
+    signals = [
+        Signal(symbol=old_contract, side=Side.SELL, quantity=pos_qty),
+        Signal(symbol=new_contract, side=Side.BUY, quantity=pos_qty),
+    ]
+```
+
+## Options & Intraday Gotchas
+
+11. **Option expiry settlement** — The backtest engine handles expiry automatically if `expiry` is set in symbol metadata. Ensure `options_master.json` includes expiry dates.
+
+12. **IV solver convergence** — The Newton-Raphson IV solver can fail for deep ITM/OTM options. The engine falls back to bounded bisection, but the result may be less precise. Log `convergence_method` if precision matters.
+
+13. **Surface SVI constraints** — SVI parameters must satisfy `b >= 0` and `|rho| < 1`. Invalid fits are rejected and the raw IV grid is used as fallback.
+
+14. **Zero-volume bar fills** — The digital twin explicitly rejects fills on zero-volume bars. This prevents phantom fills during market halts.
+
+15. **Slippage in digital twin** — Slippage is volume-proportional. Large orders relative to market depth incur higher slippage. The model assumes linear impact; real markets may be convex.
+
+16. **Cost calibrator warmup** — The EWMA cost calibrator needs ~30 observations per (instrument, time_bucket) before rates are reliable. Until then, fallback to static config rates.
+
+17. **Greeks time convention** — All Greeks computations use calendar days, not trading days. Theta is per calendar day.
+
+18. **IV surface forward rate** — The IV surface constructor needs a risk-free rate. Light uses the India 91-day T-bill yield. Update this periodically for live trading.
+
+19. **Intraday stale quotes** — Quotes older than `max_stale_seconds` are flagged but not discarded. Strategies should check `quote.is_stale` before acting.
+
+20. **Weekly expiry detection** — Nifty weekly options expire on Thursdays (or Wednesday if Thursday is a holiday). The pipeline uses `is_trading_day()` to handle holiday-adjusted expiries.

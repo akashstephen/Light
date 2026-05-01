@@ -7,7 +7,7 @@ SPDX-License-Identifier: Apache-2.0
 
 ## Overview
 
-Light has a comprehensive test suite with **1132 tests** across **53** test modules. Tests are organized into three categories: unit tests, acceptance tests, and integration tests.
+Light has a comprehensive test suite with **1157 tests** across **54** test modules. Tests are organized into three categories: unit tests, acceptance tests, and integration tests.
 
 ## Running Tests
 

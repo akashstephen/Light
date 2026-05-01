@@ -21,7 +21,7 @@ Light is an end-to-end quant platform that takes a trading idea from hypothesis 
 - **Options & intraday** — listed-options masters, Breeze options collectors, contract-aware daily backtests, grouped multi-leg research sleeves, weekly-options intraday pipeline, Greeks, and IV surface tooling
 - **Autonomous research** — hypothesis discovery, alpha genome search, strategy cemetery
 - **Interactive dashboard** — Dash/Plotly UI with 6 pages (research, strategies, trading, risk, system)
-- **1085+ tests** with strict mypy, ruff linting, and CI on every push
+- **1157+ tests** with strict mypy, ruff linting, and CI on every push
 
 ## Quick Start
 
@@ -122,9 +122,18 @@ See [Getting Started](docs/getting-started.md) for a full tutorial including you
 | [Backtest & Research](docs/modules/backtest-research.md) | Backtest engine, walk-forward |
 | [Execution](docs/modules/execution.md) | Orders, positions, broker adapters |
 | [Portfolio & Safety](docs/modules/portfolio-safety-observability.md) | Multi-strategy, risk, observability |
+| [Intraday & Options](docs/modules/intraday-options.md) | Weekly-options pipeline, Greeks, IV surface, digital twin |
+| [Research & Learning](docs/modules/research-learning.md) | Hypothesis discovery, genome search, cemetery, cost calibration |
 | [Remediation Roadmap](docs/remediation-roadmap.md) | Ranked plan to close data, validation, execution, accounting, and consistency gaps |
+| [FAQ](docs/faq.md) | Common questions |
+| [Troubleshooting](docs/troubleshooting.md) | Debugging guide |
 | [Configuration](docs/configuration.md) | All TOML parameters |
 | [Testing Guide](docs/testing.md) | Running and writing tests |
+| [Operational Runbook](docs/operational-runbook.md) | Daily operations, broker checks, kill-switch procedures |
+| [VM Deployment](docs/vm-deployment.md) | GCP VM setup, WireGuard tunnel, static-IP egress |
+| [Shadow Onboarding](docs/shadow-onboarding.md) | Shadow quote observation and paper trading rollout |
+| [Local-First Steps](docs/local-first-step-by-step.md) | Step-by-step local development setup |
+| [Math Hardening](docs/math-hardening.md) | Defensive numerics, epsilon guards, edge-case handling |
 | [Development Guide](docs/development.md) | Code conventions, workflow |
 
 ## Tech Stack
@@ -139,6 +148,22 @@ See [Getting Started](docs/getting-started.md) for a full tutorial including you
 | Linting | ruff |
 | Testing | pytest + hypothesis |
 | CI | GitHub Actions |
+
+## Architecture Decision Records
+
+Key design decisions are documented in `docs/adr/`:
+
+| ADR | Decision |
+|-----|----------|
+| [ADR-0001](docs/adr/0001-parquet-duckdb-data-stack.md) | Parquet + DuckDB zero-ops data stack |
+| [ADR-0002](docs/adr/0002-protocol-based-architecture.md) | Protocol-based module boundaries |
+| [ADR-0003](docs/adr/0003-mode-agnostic-strategies.md) | Mode-agnostic strategies |
+| [ADR-0004](docs/adr/0004-no-lookahead-by-construction.md) | No lookahead by construction |
+| [ADR-0005](docs/adr/0005-fake-not-mock-testing.md) | Fake implementations, never unittest.mock |
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md) for release history.
 
 ## License
 

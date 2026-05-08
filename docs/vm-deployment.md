@@ -139,7 +139,7 @@ export PATH="/usr/local/bin:/opt/homebrew/bin:$PATH"
 sudo wg-quick down "$HOME/.config/light/wireguard/light-static-ip.conf" 2>/dev/null || true
 sudo wg-quick down "$HOME/.config/light/wireguard/light-static-bs.conf" 2>/dev/null || true
 
-gcloud compute instances stop <gcp-project-id> \
+gcloud compute instances stop <vm-instance-name> \
   --project <gcp-project-id> \
   --zone asia-south1-c \
   --quiet
@@ -148,7 +148,7 @@ gcloud compute instances stop <gcp-project-id> \
 To bring the gateway back later from the local machine:
 
 ```bash
-gcloud compute instances start <gcp-project-id> \
+gcloud compute instances start <vm-instance-name> \
   --project <gcp-project-id> \
   --zone asia-south1-c
 ```
@@ -156,7 +156,7 @@ gcloud compute instances start <gcp-project-id> \
 Verify that the instance is running and still has the expected public IP:
 
 ```bash
-gcloud compute instances describe <gcp-project-id> \
+gcloud compute instances describe <vm-instance-name> \
   --project <gcp-project-id> \
   --zone asia-south1-c \
   --format='value(status,networkInterfaces[0].accessConfigs[0].natIP)'

@@ -21,6 +21,8 @@ venv/
 
 # AI agent context files (may contain personal preferences)
 CLAUDE.md
+.claude/
+.agents/
 
 # Data (local only — not committed)
 data/
@@ -48,4 +50,5 @@ htmlcov/
 .mypy_cache/
 
 # Misc
+logs/
 *.log

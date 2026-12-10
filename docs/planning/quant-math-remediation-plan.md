@@ -6,9 +6,10 @@ SPDX-License-Identifier: Apache-2.0
 # Quant Math Remediation Plan (2026-12-10)
 
 This plan fixes the issues in the [Known Issues](../known-issues.md) register
-(KI-001 to KI-023). It gives the order of work for tonight's session, a design
-spec for each change (C1–C10), the reference values to pin in tests, and the
-exact tests each change breaks.
+(KI-001 to KI-023), filed on GitHub as issues #1 to #23. Progress is tracked in
+[issue #24](https://github.com/akashstephen/Light/issues/24). The plan gives the
+order of work for tonight's session, a design spec for each change (C1–C10), the
+reference values to pin in tests, and the exact tests each change breaks.
 
 The test fallout was measured, not guessed. Each fix was prototyped on a
 scratch copy of the repo and the full suite was run against it (baseline:
@@ -62,8 +63,11 @@ The audit found four things that make Light's evidence untrustworthy:
   uv run ruff check src/ tests/ && uv run mypy src/ && uv run pytest -q
   ```
 
-- **Every batch updates the register.** In the same commit, set the status of
-  the affected KI entries and name the guarding test.
+- **Every batch closes its issues.** Put `Fixes #N` in the commit or pull
+  request for each issue it resolves, and name the test that now guards it. Use
+  `Refs #N` for partial work, and tick the item in the
+  [tracking issue](https://github.com/akashstephen/Light/issues/24). Issue
+  numbers match the IDs: KI-001 is #1, KI-023 is #23.
 
 ---
 
@@ -95,7 +99,7 @@ Size: **S** is under 1 hour, **M** is 1–3 hours, **L** is over 3 hours.
 | 3 | C3 metric consolidation and labels | KI-006, KI-015, KI-020 | M | Stretch |
 | 4 | C5 signed slippage, arrival price, shadow mid, implementation shortfall | KI-007, KI-016 | M | Stretch |
 | 5 | C4 option exposure in the risk gateway | KI-002, KI-011 (part) | L | Start |
-| Later | C5 remainder, C6, C7, C8, C9, C10 remainder | KI-005, KI-008 to KI-014, KI-018, KI-019, KI-022, KI-023 | — | No |
+| Later | C5 remainder, C6, C7, C8, C9, C10 remainder | KI-005, KI-008 to KI-014, KI-018, KI-019, KI-021 to KI-023 | — | No |
 
 ### Batch 0 — Kernel scaffolding (S)
 
@@ -130,7 +134,7 @@ Size: **S** is under 1 hour, **M** is 1–3 hours, **L** is over 3 hours.
 - [ ] Docs: replace `math-hardening.md` §B5 with the corrected formula, and
       update the `deflated_sharpe` row in `docs/modules/backtest-research.md:305`.
 - [ ] Write the D3 report: trials whose gate outcome flips.
-- [ ] Register: set KI-001 to Fixed.
+- [ ] Put `Fixes #1` in the commit or pull request.
 - **Done when** the suite is green, R7 (the paper's worked example) passes, and
   `grep -rn "Harvey-Liu-Zhu" src/` returns nothing.
 
@@ -147,9 +151,11 @@ Size: **S** is under 1 hour, **M** is 1–3 hours, **L** is over 3 hours.
       expression; after that the suite has **0 warnings**.
 - [ ] **KI-005 quick win:** round option fills to the ₹0.05 tick in the adverse
       direction ([C5](#c5), part 1). Measured fallout: 0 tests.
-- **Done when** the suite is green with 0 warnings. KI-003 and KI-017 are Fixed.
-  KI-004 is In progress: the guard has landed, the sign unification has not.
-  KI-005 is In progress.
+- **Done when** the suite is green with 0 warnings and the commits carry
+  `Fixes #3` and `Fixes #17`. #4 and #5 stay open: the guard and the tick
+  rounding are only their first parts. Use `Refs #4` and `Refs #5`, and tick
+  those two items in the
+  [tracking issue](https://github.com/akashstephen/Light/issues/24).
 
 ### Batch 3 — Metric consolidation (C3, M, stretch)
 
@@ -160,7 +166,8 @@ Size: **S** is under 1 hour, **M** is 1–3 hours, **L** is over 3 hours.
 - Measured on the prototype: moving the dashboard and health score to ddof = 1
   breaks 0 tests.
 - **Done when** `√252` and `sqrt(252)` appear only in `light.quant` and
-  `core/constants.py`. KI-006 and KI-015 are Fixed.
+  `core/constants.py`, and the commits carry `Fixes #6`, `Fixes #15`, and
+  `Fixes #20`.
 
 ### Batch 4 — Signed costs (C5 part 2, M, stretch)
 
@@ -172,7 +179,7 @@ Size: **S** is under 1 hour, **M** is 1–3 hours, **L** is over 3 hours.
 - [ ] `within_tolerance` checks both mean signed and mean absolute slippage.
 - Measured on the prototype: signed slippage breaks 0 tests. **The new tests
   are the only guard,** so write them first.
-- **Done when** KI-007 and KI-016 are Fixed.
+- **Done when** the commits carry `Fixes #7` and `Fixes #16`.
 
 ### Batch 5 — Option exposure (C4, L, start)
 
@@ -181,7 +188,8 @@ Size: **S** is under 1 hour, **M** is 1–3 hours, **L** is over 3 hours.
 - [ ] Add a shared fake provider in `tests/conftest.py` and migrate 3 tests.
 - [ ] Add the strangle regression test.
 - **Done when** the KI-002 strangle is rejected with a stress-loss reason and a
-  bounded call spread is still accepted. KI-002 is Fixed for paper trading.
+  bounded call spread is still accepted. That closes #2 for paper trading;
+  say so in the closing commit.
 
 ---
 
@@ -747,8 +755,12 @@ grep -rn "Harvey-Liu-Zhu" src/                          # empty after Batch 1
 grep -rn "sqrt(252)\|√252" src/light | grep -v "light/quant\|core/constants"   # empty after Batch 3
 ```
 
-Then update `docs/known-issues.md` (status, commit, guarding test) and add the
-fixes under `### Fixed` in `docs/project/CHANGELOG.md`.
+Then check that every fix commit carries `Fixes #N` (or `Refs #N` for partial
+work) and names its guarding test, tick the finished items in the
+[tracking issue](https://github.com/akashstephen/Light/issues/24), and add the
+fixes, with their issue numbers, under `### Fixed` in
+`docs/project/CHANGELOG.md`. Edit `docs/known-issues.md` only where the evidence
+has changed.
 
 ---
 

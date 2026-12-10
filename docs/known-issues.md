@@ -7,7 +7,9 @@ SPDX-License-Identifier: Apache-2.0
 
 This is the living register of known defects, gaps, and risks in Light. Each
 entry says where the problem is, what is wrong, the evidence, and the planned
-fix.
+fix. Status lives in GitHub: each entry links to its issue, and
+[issue #24](https://github.com/akashstephen/Light/issues/24) tracks the fixes in
+batch order.
 
 The register was opened on 2026-12-10 after an audit of Light's quantitative
 math. Formulas were checked against published papers and against an independent
@@ -19,62 +21,65 @@ licensed, which passes 205/205 of its own tests. The fixes are scheduled in the
 
 ## How to use this register
 
-- **IDs are permanent.** Never renumber or reuse an ID. Closed issues stay in
-  the file with their final status.
-- **Update the entry in the same PR as the fix.** Set the status, link the
-  commit or PR, and name the test that now guards the issue.
-- **New issues** get the next free ID and a row in the summary table.
+- **GitHub holds the status; this file holds the evidence.** Every entry is
+  filed as a GitHub issue with the `quant-math` label. Don't record status
+  here.
+- **Close issues from the fix.** Put `Fixes #N` in the commit or pull request
+  and name the test that now guards the issue. GitHub closes the issue when
+  the fix reaches `main`. Use `Refs #N` for partial work.
+- **Decline in the issue.** If an issue will not be fixed, record the rationale
+  and the owner in the issue and close it as not planned.
+- **IDs are permanent.** Never renumber or reuse an ID. Entries stay in this
+  file after their issue closes. For KI-001 to KI-023 the issue number matches
+  the ID; later IDs may not.
+- **New issues** get the next free ID, a row in the summary table, and a
+  GitHub issue that links back to the entry.
+- **Update an entry only when its evidence changes,** for example when a fix
+  turns out to be partial. Say so in the issue too.
 
-| Status | Meaning |
-|---|---|
-| Open | Confirmed, not started |
-| In progress | Being fixed (name the branch) |
-| Fixed | Merged, with a reference-value test |
-| Verified | Fixed and re-checked against an independent reference or live data |
-| Accepted | Not fixing now; rationale and owner recorded in the entry |
-
-| Severity | Meaning |
-|---|---|
-| Critical | Can promote, size, or trade a strategy on false evidence, or lose a large share of capital, with no other control catching it |
-| High | Same class of failure, but latent (no production caller yet) or partly masked by another control |
-| Medium | Wrong or missing math that distorts decisions or reports, with bounded impact |
-| Low | Documentation, performance, or edge-case numerics |
+| Severity | Meaning | GitHub label |
+|---|---|---|
+| Critical | Can promote, size, or trade a strategy on false evidence, or lose a large share of capital, with no other control catching it | `severity: critical` |
+| High | Same class of failure, but latent (no production caller yet) or partly masked by another control | `severity: high` |
+| Medium | Wrong or missing math that distorts decisions or reports, with bounded impact | `severity: medium` |
+| Low | Documentation, performance, or edge-case numerics | `severity: low` |
 
 Types: **Bug** (implemented and wrong), **Latent bug** (wrong, but nothing in
 production calls it yet; it becomes a bug the day it is wired in), **Gap**
 (missing capability that decisions assume exists), **Doc** (documentation
 contradicts the code or the literature), **Structural** (a root cause that spans
-modules).
+modules). On GitHub, bugs and latent bugs carry the `bug` label, gaps
+`enhancement`, docs `documentation`, and structural issues `tech-debt`.
 
 ---
 
 ## Summary
 
-| ID | Severity | Type | Area | Title | Status | Plan |
+| ID | Severity | Type | Area | Title | Issue | Plan |
 |---|---|---|---|---|---|---|
-| [KI-001](#ki-001) | Critical | Bug | research, backtest | Deflated Sharpe gate mixes annualized and per-period units | Open | [C1](planning/quant-math-remediation-plan.md#c1) |
-| [KI-002](#ki-002) | High | Gap | execution, portfolio | Option risk is measured on premium, not exposure | Open | [C4](planning/quant-math-remediation-plan.md#c4) |
-| [KI-003](#ki-003) | High | Latent bug | simulation | `ReplayEngine` fills orders on the bar the strategy is looking at | Open | [C2](planning/quant-math-remediation-plan.md#c2) |
-| [KI-004](#ki-004) | High | Latent bug | research, metrics | Drawdown sign conventions disagree; the discovery gate passes negative drawdowns | Open | [C3](planning/quant-math-remediation-plan.md#c3) |
-| [KI-005](#ki-005) | High | Gap | costs, backtest | Backtests ignore calibrated costs; slippage on cheap options rounds to zero | Open | [C5](planning/quant-math-remediation-plan.md#c5) |
-| [KI-006](#ki-006) | Medium | Bug | metrics | The same metric gives different numbers in different modules | Open | [C3](planning/quant-math-remediation-plan.md#c3) |
-| [KI-007](#ki-007) | Medium | Bug | costs, execution | Slippage is unsigned and measured against the wrong reference | Open | [C5](planning/quant-math-remediation-plan.md#c5) |
-| [KI-008](#ki-008) | Medium | Gap | costs | Impact model is linear in size and ignores volatility | Open | [C5](planning/quant-math-remediation-plan.md#c5) |
-| [KI-009](#ki-009) | Medium | Gap | research | Regime gate and cemetery read regime labels that nothing produces | Open | [C6](planning/quant-math-remediation-plan.md#c6) |
-| [KI-010](#ki-010) | Medium | Gap | portfolio | No cross-strategy correlation or covariance | Open | [C7](planning/quant-math-remediation-plan.md#c7) |
-| [KI-011](#ki-011) | Medium | Gap | portfolio, risk | No VaR or expected shortfall | Open | [C4](planning/quant-math-remediation-plan.md#c4), [C7](planning/quant-math-remediation-plan.md#c7) |
-| [KI-012](#ki-012) | Medium | Bug | portfolio, research | Health score and significance gate ignore sampling error | Open | [C8](planning/quant-math-remediation-plan.md#c8) |
-| [KI-013](#ki-013) | Medium | Bug | options | IV solver returns vols the price cannot identify | Open | [C9](planning/quant-math-remediation-plan.md#c9) |
-| [KI-014](#ki-014) | Low | Doc, Gap | options | SVI fit: docstring overstates the optimizer; arbitrage checks are partial | Open | [C9](planning/quant-math-remediation-plan.md#c9) |
-| [KI-015](#ki-015) | Low | Doc | research | Feature-store volatility labelled Yang-Zhang is close-to-close | Open | [C3](planning/quant-math-remediation-plan.md#c3) |
-| [KI-016](#ki-016) | Low | Bug | execution | Shadow spread is normalized by last price instead of mid | Open | [C5](planning/quant-math-remediation-plan.md#c5) |
-| [KI-017](#ki-017) | Low | Bug | backtest | Drawdown computes 0/0 before masking it | Open | [C3](planning/quant-math-remediation-plan.md#c3) |
-| [KI-018](#ki-018) | Low | Bug | options | Normal CDF via vectorized `math.erf` underflows and is slow | Open | [C9](planning/quant-math-remediation-plan.md#c9) |
-| [KI-019](#ki-019) | Low | Doc | options | Gamma-exposure docstring contradicts its sign convention | Open | [C9](planning/quant-math-remediation-plan.md#c9) |
-| [KI-020](#ki-020) | — | Structural | all | No canonical quant kernel | Open | [C3](planning/quant-math-remediation-plan.md#c3) |
-| [KI-021](#ki-021) | — | Structural | tests | Tests pin implementation output, not independent references | Open | [C10](planning/quant-math-remediation-plan.md#c10) |
-| [KI-022](#ki-022) | — | Structural | options, simulation, costs | Math modules with no production caller | Open | [C4](planning/quant-math-remediation-plan.md#c4), [C10](planning/quant-math-remediation-plan.md#c10) |
-| [KI-023](#ki-023) | — | Structural | process | Contributor and agent instructions carry no math rules | Open | [C10](planning/quant-math-remediation-plan.md#c10) |
+| [KI-001](#ki-001) | Critical | Bug | research, backtest | Deflated Sharpe gate mixes annualized and per-period units | [#1](https://github.com/akashstephen/Light/issues/1) | [C1](planning/quant-math-remediation-plan.md#c1) |
+| [KI-002](#ki-002) | High | Gap | execution, portfolio | Option risk is measured on premium, not exposure | [#2](https://github.com/akashstephen/Light/issues/2) | [C4](planning/quant-math-remediation-plan.md#c4) |
+| [KI-003](#ki-003) | High | Latent bug | simulation | `ReplayEngine` fills orders on the bar the strategy is looking at | [#3](https://github.com/akashstephen/Light/issues/3) | [C2](planning/quant-math-remediation-plan.md#c2) |
+| [KI-004](#ki-004) | High | Latent bug | research, metrics | Drawdown sign conventions disagree; the discovery gate passes negative drawdowns | [#4](https://github.com/akashstephen/Light/issues/4) | [C3](planning/quant-math-remediation-plan.md#c3) |
+| [KI-005](#ki-005) | High | Gap | costs, backtest | Backtests ignore calibrated costs; slippage on cheap options rounds to zero | [#5](https://github.com/akashstephen/Light/issues/5) | [C5](planning/quant-math-remediation-plan.md#c5) |
+| [KI-006](#ki-006) | Medium | Bug | metrics | The same metric gives different numbers in different modules | [#6](https://github.com/akashstephen/Light/issues/6) | [C3](planning/quant-math-remediation-plan.md#c3) |
+| [KI-007](#ki-007) | Medium | Bug | costs, execution | Slippage is unsigned and measured against the wrong reference | [#7](https://github.com/akashstephen/Light/issues/7) | [C5](planning/quant-math-remediation-plan.md#c5) |
+| [KI-008](#ki-008) | Medium | Gap | costs | Impact model is linear in size and ignores volatility | [#8](https://github.com/akashstephen/Light/issues/8) | [C5](planning/quant-math-remediation-plan.md#c5) |
+| [KI-009](#ki-009) | Medium | Gap | research | Regime gate and cemetery read regime labels that nothing produces | [#9](https://github.com/akashstephen/Light/issues/9) | [C6](planning/quant-math-remediation-plan.md#c6) |
+| [KI-010](#ki-010) | Medium | Gap | portfolio | No cross-strategy correlation or covariance | [#10](https://github.com/akashstephen/Light/issues/10) | [C7](planning/quant-math-remediation-plan.md#c7) |
+| [KI-011](#ki-011) | Medium | Gap | portfolio, risk | No VaR or expected shortfall | [#11](https://github.com/akashstephen/Light/issues/11) | [C4](planning/quant-math-remediation-plan.md#c4), [C7](planning/quant-math-remediation-plan.md#c7) |
+| [KI-012](#ki-012) | Medium | Bug | portfolio, research | Health score and significance gate ignore sampling error | [#12](https://github.com/akashstephen/Light/issues/12) | [C8](planning/quant-math-remediation-plan.md#c8) |
+| [KI-013](#ki-013) | Medium | Bug | options | IV solver returns vols the price cannot identify | [#13](https://github.com/akashstephen/Light/issues/13) | [C9](planning/quant-math-remediation-plan.md#c9) |
+| [KI-014](#ki-014) | Low | Doc, Gap | options | SVI fit: docstring overstates the optimizer; arbitrage checks are partial | [#14](https://github.com/akashstephen/Light/issues/14) | [C9](planning/quant-math-remediation-plan.md#c9) |
+| [KI-015](#ki-015) | Low | Doc | research | Feature-store volatility labelled Yang-Zhang is close-to-close | [#15](https://github.com/akashstephen/Light/issues/15) | [C3](planning/quant-math-remediation-plan.md#c3) |
+| [KI-016](#ki-016) | Low | Bug | execution | Shadow spread is normalized by last price instead of mid | [#16](https://github.com/akashstephen/Light/issues/16) | [C5](planning/quant-math-remediation-plan.md#c5) |
+| [KI-017](#ki-017) | Low | Bug | backtest | Drawdown computes 0/0 before masking it | [#17](https://github.com/akashstephen/Light/issues/17) | [C3](planning/quant-math-remediation-plan.md#c3) |
+| [KI-018](#ki-018) | Low | Bug | options | Normal CDF via vectorized `math.erf` underflows and is slow | [#18](https://github.com/akashstephen/Light/issues/18) | [C9](planning/quant-math-remediation-plan.md#c9) |
+| [KI-019](#ki-019) | Low | Doc | options | Gamma-exposure docstring contradicts its sign convention | [#19](https://github.com/akashstephen/Light/issues/19) | [C9](planning/quant-math-remediation-plan.md#c9) |
+| [KI-020](#ki-020) | — | Structural | all | No canonical quant kernel | [#20](https://github.com/akashstephen/Light/issues/20) | [C3](planning/quant-math-remediation-plan.md#c3) |
+| [KI-021](#ki-021) | — | Structural | tests | Tests pin implementation output, not independent references | [#21](https://github.com/akashstephen/Light/issues/21) | [C10](planning/quant-math-remediation-plan.md#c10) |
+| [KI-022](#ki-022) | — | Structural | options, simulation, costs | Math modules with no production caller | [#22](https://github.com/akashstephen/Light/issues/22) | [C4](planning/quant-math-remediation-plan.md#c4), [C10](planning/quant-math-remediation-plan.md#c10) |
+| [KI-023](#ki-023) | — | Structural | process | Contributor and agent instructions carry no math rules | [#23](https://github.com/akashstephen/Light/issues/23) | [C10](planning/quant-math-remediation-plan.md#c10) |
 
 ---
 
@@ -84,7 +89,7 @@ modules).
 
 ### KI-001 — Deflated Sharpe gate mixes annualized and per-period units
 
-**Critical · Bug · research, backtest · Open ·** Fix: [C1](planning/quant-math-remediation-plan.md#c1)
+**Critical · Bug · research, backtest ·** Issue: [#1](https://github.com/akashstephen/Light/issues/1) · Fix: [C1](planning/quant-math-remediation-plan.md#c1)
 
 **Where**
 
@@ -200,7 +205,7 @@ fixture change, 1,154 of 1,156 tests pass.
 
 ### KI-002 — Option risk is measured on premium, not exposure
 
-**High · Gap · execution, portfolio · Open ·** Fix: [C4](planning/quant-math-remediation-plan.md#c4)
+**High · Gap · execution, portfolio ·** Issue: [#2](https://github.com/akashstephen/Light/issues/2) · Fix: [C4](planning/quant-math-remediation-plan.md#c4)
 
 **Where**
 
@@ -260,7 +265,7 @@ routed live.
 
 ### KI-003 — `ReplayEngine` fills orders on the bar the strategy is looking at
 
-**High · Latent bug · simulation · Open ·** Fix: [C2](planning/quant-math-remediation-plan.md#c2)
+**High · Latent bug · simulation ·** Issue: [#3](https://github.com/akashstephen/Light/issues/3) · Fix: [C2](planning/quant-math-remediation-plan.md#c2)
 
 **Where**
 
@@ -313,7 +318,7 @@ Measured on the prototype:
 
 ### KI-004 — Drawdown sign conventions disagree; the discovery gate passes negative drawdowns
 
-**High · Latent bug · research, metrics · Open ·** Fix: [C3](planning/quant-math-remediation-plan.md#c3)
+**High · Latent bug · research, metrics ·** Issue: [#4](https://github.com/akashstephen/Light/issues/4) · Fix: [C3](planning/quant-math-remediation-plan.md#c3)
 
 **Where** (convention in brackets)
 
@@ -354,7 +359,7 @@ the drawdown gate.
 
 ### KI-005 — Backtests ignore calibrated costs; slippage on cheap options rounds to zero
 
-**High · Gap · costs, backtest · Open ·** Fix: [C5](planning/quant-math-remediation-plan.md#c5)
+**High · Gap · costs, backtest ·** Issue: [#5](https://github.com/akashstephen/Light/issues/5) · Fix: [C5](planning/quant-math-remediation-plan.md#c5)
 
 **Where**
 
@@ -397,7 +402,7 @@ returns ₹2.16. Fills are also rounded to ₹0.01, but the NSE options tick is
 
 ### KI-006 — The same metric gives different numbers in different modules
 
-**Medium · Bug · metrics · Open ·** Fix: [C3](planning/quant-math-remediation-plan.md#c3)
+**Medium · Bug · metrics ·** Issue: [#6](https://github.com/akashstephen/Light/issues/6) · Fix: [C3](planning/quant-math-remediation-plan.md#c3)
 
 **Where**
 
@@ -441,7 +446,7 @@ reproduce.
 
 ### KI-007 — Slippage is unsigned and measured against the wrong reference
 
-**Medium · Bug · costs, execution · Open ·** Fix: [C5](planning/quant-math-remediation-plan.md#c5)
+**Medium · Bug · costs, execution ·** Issue: [#7](https://github.com/akashstephen/Light/issues/7) · Fix: [C5](planning/quant-math-remediation-plan.md#c5)
 
 **Where**
 
@@ -483,7 +488,7 @@ test covers direction, sell orders, or price improvement.
 
 ### KI-008 — Impact model is linear in size and ignores volatility
 
-**Medium · Gap · costs · Open ·** Fix: [C5](planning/quant-math-remediation-plan.md#c5)
+**Medium · Gap · costs ·** Issue: [#8](https://github.com/akashstephen/Light/issues/8) · Fix: [C5](planning/quant-math-remediation-plan.md#c5)
 
 **Where**
 
@@ -514,7 +519,7 @@ part of the cost schedule that C5 wires into backtests.
 
 ### KI-009 — Regime gate and cemetery read regime labels that nothing produces
 
-**Medium · Gap · research · Open ·** Fix: [C6](planning/quant-math-remediation-plan.md#c6)
+**Medium · Gap · research ·** Issue: [#9](https://github.com/akashstephen/Light/issues/9) · Fix: [C6](planning/quant-math-remediation-plan.md#c6)
 
 **Where**
 
@@ -540,7 +545,7 @@ resurrection cannot work.
 
 ### KI-010 — No cross-strategy correlation or covariance
 
-**Medium · Gap · portfolio · Open ·** Fix: [C7](planning/quant-math-remediation-plan.md#c7)
+**Medium · Gap · portfolio ·** Issue: [#10](https://github.com/akashstephen/Light/issues/10) · Fix: [C7](planning/quant-math-remediation-plan.md#c7)
 
 **Where**
 
@@ -561,7 +566,7 @@ shrinkage, for example Ledoit-Wolf.
 
 ### KI-011 — No VaR or expected shortfall
 
-**Medium · Gap · portfolio, risk · Open ·** Fix: [C4](planning/quant-math-remediation-plan.md#c4) (stress loss), [C7](planning/quant-math-remediation-plan.md#c7) (VaR/ES)
+**Medium · Gap · portfolio, risk ·** Issue: [#11](https://github.com/akashstephen/Light/issues/11) · Fix: [C4](planning/quant-math-remediation-plan.md#c4) (stress loss), [C7](planning/quant-math-remediation-plan.md#c7) (VaR/ES)
 
 **Where**
 
@@ -583,7 +588,7 @@ with [KI-002](#ki-002), the tail risk of an options book goes unmeasured.
 
 ### KI-012 — Health score and significance gate ignore sampling error
 
-**Medium · Bug · portfolio, research · Open ·** Fix: [C8](planning/quant-math-remediation-plan.md#c8)
+**Medium · Bug · portfolio, research ·** Issue: [#12](https://github.com/akashstephen/Light/issues/12) · Fix: [C8](planning/quant-math-remediation-plan.md#c8)
 
 **Where**
 
@@ -621,7 +626,7 @@ label claims more than 100 trades can show.
 
 ### KI-013 — IV solver returns vols the price cannot identify
 
-**Medium · Bug · options · Open ·** Fix: [C9](planning/quant-math-remediation-plan.md#c9)
+**Medium · Bug · options ·** Issue: [#13](https://github.com/akashstephen/Light/issues/13) · Fix: [C9](planning/quant-math-remediation-plan.md#c9)
 
 **Where**
 
@@ -658,7 +663,7 @@ in-the-money, short-dated quotes. Nothing in production calls the solver today
 
 ### KI-014 — SVI fit: docstring overstates the optimizer; arbitrage checks are partial
 
-**Low · Doc, Gap · options · Open ·** Fix: [C9](planning/quant-math-remediation-plan.md#c9)
+**Low · Doc, Gap · options ·** Issue: [#14](https://github.com/akashstephen/Light/issues/14) · Fix: [C9](planning/quant-math-remediation-plan.md#c9)
 
 **Where:** `src/light/options/iv_surface.py:88-150`
 
@@ -682,7 +687,7 @@ grid.
 
 ### KI-015 — Feature-store volatility labelled Yang-Zhang is close-to-close
 
-**Low · Doc · research · Open ·** Fix: [C3](planning/quant-math-remediation-plan.md#c3)
+**Low · Doc · research ·** Issue: [#15](https://github.com/akashstephen/Light/issues/15) · Fix: [C3](planning/quant-math-remediation-plan.md#c3)
 
 **Where:** `src/light/research/feature_store.py:256` (docstring) and `:265-266`
 (log close-to-close returns, rolling std × √252).
@@ -696,7 +701,7 @@ the kernel.
 
 ### KI-016 — Shadow spread is normalized by last price instead of mid
 
-**Low · Bug · execution · Open ·** Fix: [C5](planning/quant-math-remediation-plan.md#c5)
+**Low · Bug · execution ·** Issue: [#16](https://github.com/akashstephen/Light/issues/16) · Fix: [C5](planning/quant-math-remediation-plan.md#c5)
 
 **Where:** `src/light/execution/shadow_executor.py:344`:
 `(ask − bid) / max(|last|, 0.05) × 10,000`.
@@ -709,7 +714,7 @@ mid = (bid + ask)/2, and skip quotes that are crossed or one-sided.
 
 ### KI-017 — Drawdown computes 0/0 before masking it
 
-**Low · Bug · backtest · Open ·** Fix: [C3](planning/quant-math-remediation-plan.md#c3)
+**Low · Bug · backtest ·** Issue: [#17](https://github.com/akashstephen/Light/issues/17) · Fix: [C3](planning/quant-math-remediation-plan.md#c3)
 
 **Where:** `src/light/backtest/engine.py:648`:
 `np.where(peak > 0, (equities - peak) / peak, 0.0)`.
@@ -726,7 +731,7 @@ drawdown function.
 
 ### KI-018 — Normal CDF via vectorized `math.erf` underflows and is slow
 
-**Low · Bug · options · Open ·** Fix: [C9](planning/quant-math-remediation-plan.md#c9)
+**Low · Bug · options ·** Issue: [#18](https://github.com/akashstephen/Light/issues/18) · Fix: [C9](planning/quant-math-remediation-plan.md#c9)
 
 **Where:** `src/light/options/greeks.py:120-122`:
 `0.5 * (1 + np.vectorize(math.erf)(x / √2))`.
@@ -745,7 +750,7 @@ within 7e−12 on a 5,000-contract grid.
 
 ### KI-019 — Gamma-exposure docstring contradicts its sign convention
 
-**Low · Doc · options · Open ·** Fix: [C9](planning/quant-math-remediation-plan.md#c9)
+**Low · Doc · options ·** Issue: [#19](https://github.com/akashstephen/Light/issues/19) · Fix: [C9](planning/quant-math-remediation-plan.md#c9)
 
 **Where:** `src/light/options/greeks.py:443-449` (docstring) and `:459`
 (comment).
@@ -761,7 +766,7 @@ question, so make it an explicit parameter and document the choice.
 
 ### KI-020 — No canonical quant kernel
 
-**Structural · all · Open ·** Fix: [C3](planning/quant-math-remediation-plan.md#c3)
+**Structural · all ·** Issue: [#20](https://github.com/akashstephen/Light/issues/20) · Fix: [C3](planning/quant-math-remediation-plan.md#c3)
 
 Sharpe, volatility, drawdown, and DSR are each implemented several times, with
 different units and conventions ([KI-001](#ki-001), [KI-004](#ki-004),
@@ -773,7 +778,7 @@ symptoms of this.
 
 ### KI-021 — Tests pin implementation output, not independent references
 
-**Structural · tests · Open ·** Fix: [C10](planning/quant-math-remediation-plan.md#c10)
+**Structural · tests ·** Issue: [#21](https://github.com/akashstephen/Light/issues/21) · Fix: [C10](planning/quant-math-remediation-plan.md#c10)
 
 - `TestDeflatedSharpe` asserts values produced by the wrong formula. §B5's
   worked examples were computed with that same formula. Both confirm
@@ -788,7 +793,7 @@ symptoms of this.
 
 ### KI-022 — Math modules with no production caller
 
-**Structural · options, simulation, costs · Open ·** Fix: [C4](planning/quant-math-remediation-plan.md#c4), [C10](planning/quant-math-remediation-plan.md#c10)
+**Structural · options, simulation, costs ·** Issue: [#22](https://github.com/akashstephen/Light/issues/22) · Fix: [C4](planning/quant-math-remediation-plan.md#c4), [C10](planning/quant-math-remediation-plan.md#c10)
 
 Only tests call these:
 
@@ -805,7 +810,7 @@ Until a module is wired, its docstring should say "no production caller".
 
 ### KI-023 — Contributor and agent instructions carry no math rules
 
-**Structural · process · Open ·** Fix: [C10](planning/quant-math-remediation-plan.md#c10)
+**Structural · process ·** Issue: [#23](https://github.com/akashstephen/Light/issues/23) · Fix: [C10](planning/quant-math-remediation-plan.md#c10)
 
 `.github/copilot-instructions.md` covers setup and architecture, but says
 nothing about units, conventions, or using shared formula implementations. The

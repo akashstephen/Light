@@ -26,7 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Architecture Decision Records (ADRs) in `docs/adr/`
 - FAQ and troubleshooting guides
 - `docs/known-issues.md`: known-issues register (KI-001 to KI-023) from the
-  2026-12-10 quant-math audit
+  2026-12-10 quant-math audit, filed as GitHub issues #1 to #23 with tracking
+  issue #24
 - `docs/planning/quant-math-remediation-plan.md`: implementation plan,
   reference values, and measured test migrations for those fixes
 

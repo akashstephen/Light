@@ -321,6 +321,13 @@ Until then, it should remain clearly labeled **experimental research scaffolding
   bootstrap claims.
 - Feature generation is blocked if the `as_of` boundary is ambiguous or violated.
 
+> **Update 2026-12-10.** Deflated Sharpe is now wired into the discovery gate,
+> but it mixes annualized and per-period units, so it errs in both directions.
+> The walk-forward trial count is still not connected to the ledger. Both are
+> tracked as [KI-001](known-issues.md#ki-001), and the fix is
+> [C1](planning/quant-math-remediation-plan.md#c1) in the
+> [Quant Math Remediation Plan](planning/quant-math-remediation-plan.md).
+
 ---
 
 ## Rank 4 — Execution realism and broker readiness
@@ -396,6 +403,19 @@ to calibrate the cost and execution models.
 - Shadow mode produces expected-vs-observed execution reports.
 - Breeze onboarding begins with shadow and calibration, not immediate fully live
   deployment.
+
+> **Update 2026-12-10.** The 2026-12-10 audit found these execution gaps:
+>
+> - option orders are risk-checked on premium rather than exposure
+>   ([KI-002](known-issues.md#ki-002));
+> - backtests ignore calibrated costs, and slippage on cheap options rounds to
+>   zero ([KI-005](known-issues.md#ki-005));
+> - slippage is unsigned and has no arrival reference
+>   ([KI-007](known-issues.md#ki-007));
+> - the impact model is linear ([KI-008](known-issues.md#ki-008)).
+>
+> Fixes are [C4](planning/quant-math-remediation-plan.md#c4) and
+> [C5](planning/quant-math-remediation-plan.md#c5).
 
 ---
 

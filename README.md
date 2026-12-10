@@ -125,6 +125,8 @@ See [Getting Started](docs/getting-started.md) for a full tutorial including you
 | [Intraday & Options](docs/modules/intraday-options.md) | Weekly-options pipeline, Greeks, IV surface, digital twin |
 | [Research & Learning](docs/modules/research-learning.md) | Hypothesis discovery, genome search, cemetery, cost calibration |
 | [Remediation Roadmap](docs/remediation-roadmap.md) | Ranked plan to close data, validation, execution, accounting, and consistency gaps |
+| [Known Issues](docs/known-issues.md) | Register of known defects and gaps, with evidence and fix status |
+| [Quant Math Remediation Plan](docs/planning/quant-math-remediation-plan.md) | Batches, design specs, reference values, and measured test migrations for the quant-math fixes |
 | [FAQ](docs/faq.md) | Common questions |
 | [Troubleshooting](docs/troubleshooting.md) | Debugging guide |
 | [Configuration](docs/configuration.md) | All TOML parameters |

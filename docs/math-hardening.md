@@ -708,6 +708,17 @@ smooth, continuous mappings applied to scoring.
 
 ### B5. Walk-Forward — BCa Bootstrap + Deflated Sharpe Ratio
 
+> **Superseded (2026-12-10). Do not copy the DSR formula below.**
+> See [KI-001](known-issues.md#ki-001). The formula receives an annualized
+> Sharpe ratio but computes a per-period standard error, and it leaves the
+> cross-trial Sharpe dispersion out of SR\*. As a result, the worked examples
+> below are wrong in both directions. For example, SR 2.0 with 3 trials over 252
+> days gives DSR 0.8726, not ≈ 1.0.
+>
+> The method is Bailey & López de Prado (2014), not Harvey-Liu-Zhu (2016). The
+> corrected derivation replaces this section under
+> [C1](planning/quant-math-remediation-plan.md#c1).
+
 **File:** `src/light/backtest/walk_forward.py` ~L312
 **Current code:**
 ```python

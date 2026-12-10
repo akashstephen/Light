@@ -25,6 +25,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `docs/modules/observability.md`
 - Architecture Decision Records (ADRs) in `docs/adr/`
 - FAQ and troubleshooting guides
+- `docs/known-issues.md`: known-issues register (KI-001 to KI-023) from the
+  2026-12-10 quant-math audit
+- `docs/planning/quant-math-remediation-plan.md`: implementation plan,
+  reference values, and measured test migrations for those fixes
+
+### Changed
+- `docs/math-hardening.md` §B5 is marked superseded. Its deflated Sharpe
+  formula mixes annualized and per-period units (KI-001).
 
 ## [0.1.0] — 2026-04-03
 
